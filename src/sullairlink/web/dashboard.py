@@ -11,14 +11,14 @@ import json
 import threading
 from urllib.parse import parse_qs, urlparse
 from pymodbus.client import ModbusTcpClient
-from collector import PollingCollector, modbus_lock as read_lock
-from register_library import (
+from sullairlink.collection.collector import PollingCollector, modbus_lock as read_lock
+from sullairlink.registers.catalog import (
     ALL_REGISTERS,
     DOCUMENTATION_GAPS,
     catalog_summary,
     get_register,
 )
-from storage.database import SullairDatabase
+from sullairlink.storage.database import SullairDatabase
 
 # Sullair I/O module J19, previously confirmed reachable over Modbus TCP.
 COMPRESSOR_IP = '169.254.1.3'
@@ -736,7 +736,8 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
 
-if __name__ == '__main__':
+def run() -> None:
+    """Start the local dashboard and background collector."""
     print(f'SullairLink dashboard: http://{WEB_HOST}:{WEB_PORT}', flush=True)
     print(f'Read-only Modbus TCP: {COMPRESSOR_IP}:{MODBUS_PORT} (device {DEVICE_ID})', flush=True)
     print(f'SQLite history: {DATABASE.path}', flush=True)
@@ -748,3 +749,7 @@ if __name__ == '__main__':
         print('\nStopped.')
     finally:
         COLLECTOR.stop()
+
+
+if __name__ == '__main__':
+    run()

@@ -11,7 +11,7 @@ from typing import Any
 
 from pymodbus.client import ModbusTcpClient
 
-from storage.database import utc_now
+from sullairlink.storage.database import utc_now
 
 
 DEFAULT_RANGES = ((50001, 50165), (53001, 53258))

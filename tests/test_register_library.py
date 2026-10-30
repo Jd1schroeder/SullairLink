@@ -1,6 +1,6 @@
 import unittest
 
-from register_library import (
+from sullairlink.registers.catalog import (
     ALL_REGISTERS,
     BY_ADDRESS,
     BY_KEY,
@@ -8,7 +8,7 @@ from register_library import (
     get_register,
     read_request,
 )
-import sullair_dashboard as dashboard
+from sullairlink.web import dashboard
 
 
 class RegisterLibraryTests(unittest.TestCase):

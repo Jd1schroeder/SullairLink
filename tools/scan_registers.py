@@ -17,8 +17,8 @@ from typing import Any, Callable
 
 from pymodbus.client import ModbusTcpClient
 
-from register_library import ALL_REGISTERS, RegisterDefinition
-from storage.database import RegisterObservation, SullairDatabase, utc_now
+from sullairlink.registers.catalog import ALL_REGISTERS, RegisterDefinition
+from sullairlink.storage.database import RegisterObservation, SullairDatabase, utc_now
 
 
 READ_INPUT_REGISTERS = 4

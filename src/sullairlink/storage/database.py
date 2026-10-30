@@ -17,7 +17,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Iterable, Iterator, Mapping
 
-from register_library import (
+from sullairlink.registers.catalog import (
     ALL_REGISTERS,
     SPECIFICATION,
     SPECIFICATION_URL,

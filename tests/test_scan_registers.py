@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 import uuid
 
-from register_library import get_register
-from scan_registers import RegisterScanner, ScanConfig, scan_definitions
-from storage.database import SullairDatabase
+from sullairlink.registers.catalog import get_register
+from tools.scan_registers import RegisterScanner, ScanConfig, scan_definitions
+from sullairlink.storage.database import SullairDatabase
 
 
 class FakeResponse:

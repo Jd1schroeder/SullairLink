@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 import uuid
 
-from register_library import get_register
-from storage.database import RegisterObservation, SullairDatabase
+from sullairlink.registers.catalog import get_register
+from sullairlink.storage.database import RegisterObservation, SullairDatabase
 
 
 class DatabaseTests(unittest.TestCase):

@@ -11,8 +11,8 @@ from typing import Callable, Any
 
 from pymodbus.client import ModbusTcpClient
 
-from register_library import get_register
-from storage.database import RegisterObservation, SullairDatabase, utc_now
+from sullairlink.registers.catalog import get_register
+from sullairlink.storage.database import RegisterObservation, SullairDatabase, utc_now
 
 
 # Shared with on-demand dashboard reads so only one Modbus transaction stream

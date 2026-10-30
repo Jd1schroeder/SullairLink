@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 import uuid
 
-from collector import COUNTER_FIELDS, LIVE_FIELDS, CollectorConfig, PollingCollector
-from register_library import get_register
-from storage.database import SullairDatabase
+from sullairlink.collection.collector import COUNTER_FIELDS, LIVE_FIELDS, CollectorConfig, PollingCollector
+from sullairlink.registers.catalog import get_register
+from sullairlink.storage.database import SullairDatabase
 
 
 class FakeResponse:
