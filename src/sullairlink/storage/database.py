@@ -15,7 +15,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any, Iterable, Iterator, Mapping
+from typing import Any, Generator, Iterable
 
 from sullairlink.registers.catalog import (
     ALL_REGISTERS,
@@ -223,7 +223,7 @@ class SullairDatabase:
         self.path = Path(path)
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self) -> Generator[sqlite3.Connection, None, None]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=10)
         connection.row_factory = sqlite3.Row
