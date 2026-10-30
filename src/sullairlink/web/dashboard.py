@@ -19,6 +19,7 @@ from sullairlink.registers.catalog import (
     get_register,
 )
 from sullairlink.storage.database import SullairDatabase
+from sullairlink.web.templates import dashboard_html
 
 # Sullair I/O module J19, previously confirmed reachable over Modbus TCP.
 COMPRESSOR_IP = '169.254.1.3'
@@ -488,6 +489,7 @@ fetch('/api/registers',{cache:'no-store'}).then(response=>{if(!response.ok)throw
 # is shared with the background collector and on-demand register reads.
 DATABASE = SullairDatabase()
 COLLECTOR = PollingCollector(DATABASE)
+APP_HTML = dashboard_html()
 def _legacy_read_compressor():
     """Legacy synchronous reader retained for compatibility during migration."""
     result = {
@@ -665,6 +667,38 @@ def register_preview_payload(identifier):
             client.close()
 
 
+def history_payload(register_key=None):
+    """Return recorded SQLite observations for a trend view."""
+
+    if COLLECTOR.compressor_id is None:
+        return {'register_key': register_key, 'observations': [],
+                'error': 'Collector has not initialized a compressor record'}
+    return {
+        'register_key': register_key,
+        'observations': DATABASE.latest_observations(
+            compressor_id=COLLECTOR.compressor_id,
+            register_key=register_key or None,
+            limit=500,
+        ),
+    }
+
+
+def diagnostics_payload():
+    """Return collector, database, catalog, and connection diagnostics."""
+
+    return {
+        'snapshot': COLLECTOR.snapshot(),
+        'database': DATABASE.table_counts(),
+        'catalog': catalog_summary(),
+        'connection': {
+            'host': COMPRESSOR_IP,
+            'port': MODBUS_PORT,
+            'device_id': DEVICE_ID,
+            'mode': 'read-only Modbus TCP',
+        },
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     """Serve dashboard HTML and the read-only JSON measurement endpoint."""
 
@@ -672,11 +706,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             path = parsed.path
-            if path == '/':
-                payload = HTML.encode('utf-8')
-                content_type = 'text/html; charset=utf-8'
-            elif path == '/registers':
-                payload = REGISTER_HTML.encode('utf-8')
+            if path in ('/', '/overview', '/trends', '/registers', '/diagnostics', '/identity', '/settings'):
+                payload = APP_HTML.encode('utf-8')
                 content_type = 'text/html; charset=utf-8'
             elif path == '/api/read':
                 payload = json.dumps(read_compressor()).encode('utf-8')
@@ -690,6 +721,13 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/register-preview':
                 key = parse_qs(parsed.query).get('key', [''])[0]
                 payload = json.dumps(register_preview_payload(key)).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/history':
+                key = parse_qs(parsed.query).get('key', [''])[0] or None
+                payload = json.dumps(history_payload(key)).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/diagnostics':
+                payload = json.dumps(diagnostics_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             else:
                 self.send_error(404, 'Not Found')
