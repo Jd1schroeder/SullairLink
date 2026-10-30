@@ -16,6 +16,8 @@ class DashboardUiTests(unittest.TestCase):
         self.assertIn('All categories', html)
         self.assertIn("state.historyRequested", html)
         self.assertIn("package_discharge_pressure", html)
+        self.assertIn('captured_at_utc', html)
+        self.assertIn('toLocaleTimeString', html)
 
 
 if __name__ == '__main__':
