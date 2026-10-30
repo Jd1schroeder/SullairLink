@@ -1,9 +1,12 @@
 .venv/
+frontend/node_modules/
 __pycache__/
 .pytest_cache/
 *.egg-info/
 build/
 dist/
+!src/sullairlink/web/dist/
+!src/sullairlink/web/dist/**
 *.py[cod]
 .tmp/
 data/*.sqlite3

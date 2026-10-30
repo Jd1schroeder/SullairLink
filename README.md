@@ -11,6 +11,18 @@ python -m sullairlink
 
 Then open <http://127.0.0.1:8765>.
 
+The dashboard frontend is built with Vue 3, TypeScript, and Vite. The generated
+frontend is included under `src/sullairlink/web/dist/`, so the Python server can
+run without Node after checkout. Rebuild it after frontend changes with:
+
+```powershell
+cd frontend
+npm.cmd install
+npm.cmd run typecheck
+npm.cmd run build
+cd ..
+```
+
 ## Project layout
 
 - `src/sullairlink/` — application package

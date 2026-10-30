@@ -1,0 +1,36 @@
+export type Snapshot = {
+  connected?: boolean
+  time?: string
+  values?: Record<string, { value?: unknown; raw?: unknown; unit?: string }>
+  counters?: Record<string, { formatted?: string; value?: unknown }>
+  collector?: { running?: boolean; recording_enabled?: boolean }
+  error?: string | null
+}
+
+export type RegisterDefinition = {
+  key: string
+  tag?: string
+  description?: string
+  address?: number | string
+  wire_address?: number | string
+  width?: number
+  function_code?: number
+  category?: string
+  metric?: string
+  unit?: string
+  scale?: number | string
+  raw_type?: string
+  decoder?: string
+  access?: string
+  implementation_status?: string
+  notes?: string
+}
+
+export type Catalog = { registers: RegisterDefinition[]; summary?: Record<string, unknown> }
+export type Observation = { captured_at_utc: string; decoded_numeric?: number | null; unit?: string; status?: string }
+
+export async function api<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(url, options)
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return response.json() as Promise<T>
+}

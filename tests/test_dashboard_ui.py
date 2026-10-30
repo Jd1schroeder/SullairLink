@@ -1,6 +1,7 @@
 import unittest
 
 from sullairlink.web.templates import dashboard_html
+from sullairlink.web.dashboard import APP_HTML, FRONTEND_DIST, frontend_asset
 
 
 class DashboardUiTests(unittest.TestCase):
@@ -18,6 +19,12 @@ class DashboardUiTests(unittest.TestCase):
         self.assertIn("package_discharge_pressure", html)
         self.assertIn('captured_at_utc', html)
         self.assertIn('toLocaleTimeString', html)
+
+    def test_built_vue_assets_are_available_to_python_server(self):
+        self.assertIn('/assets/', APP_HTML)
+        asset = next(FRONTEND_DIST.glob('assets/*.js'))
+        self.assertIsNotNone(frontend_asset(f'/assets/{asset.name}'))
+        self.assertIsNone(frontend_asset('/assets/../index.html'))
 
 
 if __name__ == '__main__':

@@ -9,6 +9,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from pymodbus.client import ModbusTcpClient
 from sullairlink.collection.collector import PollingCollector, modbus_lock as read_lock
@@ -489,7 +490,27 @@ fetch('/api/registers',{cache:'no-store'}).then(response=>{if(!response.ok)throw
 # is shared with the background collector and on-demand register reads.
 DATABASE = SullairDatabase()
 COLLECTOR = PollingCollector(DATABASE)
-APP_HTML = dashboard_html()
+FRONTEND_INDEX = Path(__file__).with_name('dist') / 'index.html'
+APP_HTML = FRONTEND_INDEX.read_text(encoding='utf-8') if FRONTEND_INDEX.exists() else dashboard_html()
+FRONTEND_DIST = FRONTEND_INDEX.parent
+
+
+def frontend_asset(path):
+    """Return a built Vue asset without allowing path traversal."""
+
+    relative = path.removeprefix('/').replace('/', '\\')
+    asset_root = (FRONTEND_DIST / 'assets').resolve()
+    candidate = (FRONTEND_DIST / relative).resolve()
+    if asset_root not in candidate.parents or not candidate.is_file():
+        return None
+    content_types = {
+        '.js': 'text/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.map': 'application/json; charset=utf-8',
+        '.svg': 'image/svg+xml',
+        '.ico': 'image/x-icon',
+    }
+    return candidate.read_bytes(), content_types.get(candidate.suffix, 'application/octet-stream')
 def _legacy_read_compressor():
     """Legacy synchronous reader retained for compatibility during migration."""
     result = {
@@ -709,6 +730,12 @@ class Handler(BaseHTTPRequestHandler):
             if path in ('/', '/overview', '/trends', '/registers', '/diagnostics', '/identity', '/settings'):
                 payload = APP_HTML.encode('utf-8')
                 content_type = 'text/html; charset=utf-8'
+            elif path.startswith('/assets/'):
+                asset = frontend_asset(path)
+                if asset is None:
+                    self.send_error(404, 'Asset Not Found')
+                    return
+                payload, content_type = asset
             elif path == '/api/read':
                 payload = json.dumps(read_compressor()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
