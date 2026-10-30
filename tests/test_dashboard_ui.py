@@ -12,6 +12,8 @@ class DashboardUiTests(unittest.TestCase):
             self.assertIn(token, html)
         self.assertIn('/api/history?key=', html)
         self.assertIn('/api/register-preview?key=', html)
+        self.assertIn('registerPageSize:50', html)
+        self.assertIn('All categories', html)
 
 
 if __name__ == '__main__':
