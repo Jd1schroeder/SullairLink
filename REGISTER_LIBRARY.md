@@ -35,6 +35,12 @@ values with a `0.1` scale and matches the HMI motor-current reading. These
 entries are marked `provisional_scan` and should be validated against
 simultaneous HMI captures before being treated as manufacturer-confirmed.
 
+The WS Controller specification `02250162-949 Rev. 07` is also represented.
+It documents the VSD measurement block at input registers `30026-30039`, the
+controller software identity at `30061-30063`, module manufacturing dates at
+`30525` and `30528-30530`, serial numbers at `30711-30730`, and hardware part
+numbers at `30741-30744`.
+
 ## Examples
 
 ```python

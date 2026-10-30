@@ -54,7 +54,7 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(poll_id, 1)
             self.assertEqual(counts["compressors"], 1)
             self.assertEqual(counts["catalog_versions"], 1)
-            self.assertEqual(counts["register_definitions"], 2698)
+            self.assertEqual(counts["register_definitions"], 2716)
             self.assertEqual(counts["poll_runs"], 1)
             self.assertEqual(counts["register_observations"], 2)
 

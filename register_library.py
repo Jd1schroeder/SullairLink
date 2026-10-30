@@ -126,6 +126,34 @@ class RegisterDefinition:
                 ),
             }
 
+        if self.decoder == "packed_ymd":
+            year = 1980 + ((value >> 9) & 0x7F)
+            month = (value >> 5) & 0x0F
+            day = value & 0x1F
+            return {
+                "raw": value,
+                "label": f"{year:04d}-{month:02d}-{day:02d}",
+                "year": year,
+                "month": month,
+                "day": day,
+            }
+
+        if self.decoder == "ascii_text":
+            chars = []
+            for word in raw_registers:
+                if word > 0xFF:
+                    chars.extend((word >> 8, word & 0xFF))
+                else:
+                    chars.append(word & 0xFF)
+            text = bytes(chars).decode("ascii", errors="replace").rstrip("\x00 ")
+            return {"raw": list(raw_registers), "label": text, "text": text}
+
+        if self.decoder == "sullair_part_number":
+            if self.width != 2:
+                raise ValueError("sullair_part_number requires two register words")
+            part_number = f"02250{raw_registers[0]:03d}-{raw_registers[1]:03d}"
+            return {"raw": list(raw_registers), "label": part_number, "part_number": part_number}
+
         if self.scale != 1.0:
             return round(value * self.scale, 6)
         return value
@@ -346,6 +374,34 @@ _CATALOG.extend(
         _input("system_ticks", "SYSTICKS", 53010, "Controller ticks", "system_ticks", category="controller_diagnostics", unit="ticks", status="poc_extended"),
         _input("loop_count", "LOOP_COUNT", 53011, "Controller loop count", "loop_count", category="controller_diagnostics", unit="counts", status="poc_extended"),
         _input("while_count", "WHILE_COUNT", 53012, "Main-loop trip count", "main_loop_count", category="controller_diagnostics", unit="counts", status="poc_extended"),
+    ]
+)
+
+
+# WS Controller documented input registers from Modbus Specification
+# 02250162-949 Rev. 07. These addresses are retained alongside the STS/530xx
+# catalog because installed controller families expose different register
+# layouts. All entries are read-only input registers.
+_CATALOG.extend(
+    [
+        _input("ws_vfd_power", "VFD_Y_POUT", 30026, "WS VSD output power", "ws_vfd_power", category="ws_vfd_measurements", unit="kW", scale=0.1, status="documented_ws"),
+        _input("ws_vfd_actual_percentage", "VFD_ACTUAL_PCT", 30029, "WS VSD actual delivery percentage", "ws_vfd_actual_percentage", category="ws_vfd_measurements", unit="%", scale=0.01, status="documented_ws"),
+        _input("ws_vfd_actual_frequency", "VFD_ACTUAL_FREQ", 30030, "WS VSD actual frequency", "ws_vfd_actual_frequency", category="ws_vfd_measurements", unit="Hz", scale=0.01, status="documented_ws"),
+        _input("ws_vfd_actual_speed", "VFD_ACTUAL_SPEED", 30031, "WS VSD actual motor speed", "ws_vfd_actual_speed", category="ws_vfd_measurements", unit="rpm", status="documented_ws"),
+        _input("ws_vfd_motor_current", "VFD_MOTOR_CURRENT", 30032, "WS VSD motor current", "ws_vfd_motor_current", category="ws_vfd_measurements", unit="A", scale=0.1, status="documented_ws"),
+        _input("ws_vfd_unit_temperature", "VFD_UNIT_TEMP", 30033, "WS VSD unit temperature", "ws_vfd_unit_temperature", category="ws_vfd_measurements", unit="degF", scale=1 / 16, status="documented_ws"),
+        _input("ws_vfd_motor_temperature", "VFD_MOTOR_TEMP", 30034, "WS VSD motor temperature protection", "ws_vfd_motor_temperature", category="ws_vfd_measurements", unit="%", scale=0.1, status="documented_ws"),
+        _input("ws_vfd_dc_link_voltage", "VFD_DCLINK_VOLTAGE", 30036, "WS VSD DC-link voltage", "ws_vfd_dc_link_voltage", category="ws_vfd_measurements", unit="V", status="documented_ws"),
+        _input("ws_controller_software_date", "SW_PNCE_DATE", 30063, "WS controller software release date", "ws_controller_software_date", category="ws_controller_identity", decoder="packed_ymd", status="documented_ws"),
+        _input("ws_ui_software_part_number", "SW_PNCE_HIGH/LOW", 30061, "WS controller software part number", "ws_controller_software_part_number", category="ws_controller_identity", raw_type="uint32", decoder="sullair_part_number", width=2, status="documented_ws", notes="Two words form the suffix of 02250xxx-yyy."),
+        _input("ws_ui_software_manufacturing_date", "SW_UIPN_DATE", 30525, "WS user-interface software date", "ws_ui_software_manufacturing_date", category="ws_controller_identity", decoder="packed_ymd", status="documented_ws"),
+        _input("ws_commissioning_date", "COMMISS_DATE", 30528, "WS controller commissioning date", "ws_commissioning_date", category="ws_controller_identity", decoder="packed_ymd", status="documented_ws"),
+        _input("ws_ui_board_manufacturing_date", "BOARD_UI_MFG_DATE", 30529, "WS user-interface board manufacturing date", "ws_ui_board_manufacturing_date", category="ws_controller_identity", decoder="packed_ymd", status="documented_ws"),
+        _input("ws_ce_board_manufacturing_date", "BOARD_CE_MFG_DATE", 30530, "WS control-engine board manufacturing date", "ws_ce_board_manufacturing_date", category="ws_controller_identity", decoder="packed_ymd", status="documented_ws"),
+        _input("ws_control_engine_serial", "BOARD_SNCE", 30711, "WS control-engine serial number", "ws_control_engine_serial", category="ws_controller_identity", decoder="ascii_text", width=10, raw_type="ascii10", status="documented_ws", notes="Ten ASCII characters at 30711-30720."),
+        _input("ws_user_interface_serial", "BOARD_SNUI", 30721, "WS user-interface serial number", "ws_user_interface_serial", category="ws_controller_identity", decoder="ascii_text", width=10, raw_type="ascii10", status="documented_ws", notes="Ten ASCII characters at 30721-30730."),
+        _input("ws_control_engine_hardware_part_number", "BOARD_PNCE_HIGH/LOW", 30741, "WS control-engine hardware part number", "ws_control_engine_hardware_part_number", category="ws_controller_identity", raw_type="uint32", decoder="sullair_part_number", width=2, status="documented_ws", notes="Two words form the suffix of 02250xxx-yyy."),
+        _input("ws_user_interface_hardware_part_number", "BOARD_PNUI_HIGH/LOW", 30743, "WS user-interface hardware part number", "ws_user_interface_hardware_part_number", category="ws_controller_identity", raw_type="uint32", decoder="sullair_part_number", width=2, status="documented_ws", notes="Two words form the suffix of 02250xxx-yyy."),
     ]
 )
 

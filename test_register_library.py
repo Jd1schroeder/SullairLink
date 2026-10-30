@@ -53,6 +53,19 @@ class RegisterLibraryTests(unittest.TestCase):
         self.assertIn("analog_input", summary["categories"])
         self.assertIn("documented_not_implemented", summary["implementation_status"])
 
+    def test_ws_controller_vfd_and_identity_metadata(self):
+        current = get_register("ws_vfd_motor_current")
+        self.assertEqual(current.address, 30032)
+        self.assertEqual(current.wire_address, 30031)
+        self.assertAlmostEqual(current.scale, 0.1)
+        self.assertEqual(current.decode([833]), 83.3)
+
+        part_number = get_register("ws_control_engine_hardware_part_number")
+        self.assertEqual(part_number.decode([225, 289])["label"], "02250225-289")
+        serial = get_register("ws_control_engine_serial")
+        self.assertEqual(serial.width, 10)
+        self.assertEqual(serial.decoder, "ascii_text")
+
     def test_dashboard_uses_catalog_for_live_and_extended_registers(self):
         live_by_key = {key: register for key, _, register, _ in dashboard.REGISTERS}
         self.assertEqual(live_by_key["oil"], get_register("oil_pressure").address)
