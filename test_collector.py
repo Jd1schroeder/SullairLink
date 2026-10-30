@@ -1,0 +1,98 @@
+from contextlib import contextmanager
+import shutil
+import unittest
+from pathlib import Path
+import uuid
+
+from collector import COUNTER_FIELDS, LIVE_FIELDS, CollectorConfig, PollingCollector
+from register_library import get_register
+from storage.database import SullairDatabase
+
+
+class FakeResponse:
+    def __init__(self, registers):
+        self.registers = registers
+
+    def isError(self):
+        return False
+
+
+class FakeModbusClient:
+    calls = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    def connect(self):
+        return True
+
+    def read_input_registers(self, address, count, device_id):
+        self.calls.append((address, count, device_id))
+        if address == get_register("oil_pressure").wire_address:
+            return FakeResponse([1607])
+        if count == 2:
+            return FakeResponse([0, 120])
+        return FakeResponse([1])
+
+    def close(self):
+        pass
+
+
+class CollectorTests(unittest.TestCase):
+    @contextmanager
+    def database_fixture(self):
+        root = Path('.tmp')
+        root.mkdir(exist_ok=True)
+        directory = root / f'collector-test-{uuid.uuid4().hex}'
+        directory.mkdir()
+        try:
+            yield directory
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def test_scheduled_polls_update_snapshot_and_sqlite(self):
+        with self.database_fixture() as directory:
+            FakeModbusClient.calls = []
+            database = SullairDatabase(directory / 'sullairlink.sqlite3')
+            collector = PollingCollector(
+                database,
+                config=CollectorConfig(
+                    fast_interval_seconds=999,
+                    counter_interval_seconds=999,
+                ),
+                client_factory=FakeModbusClient,
+            )
+
+            collector.prepare_storage()
+            collector._collect_fast()
+            collector._collect_counters()
+
+            snapshot = collector.snapshot()
+            self.assertEqual(len(LIVE_FIELDS), 20)
+            self.assertEqual(len(COUNTER_FIELDS), 7)
+            self.assertTrue(snapshot['connected'])
+            self.assertEqual(snapshot['values']['oil']['value'], 100.4375)
+            self.assertEqual(snapshot['counters']['machine_hours']['raw'], 120)
+            self.assertEqual(snapshot['counters']['machine_hours']['value'], '2:00')
+
+            counts = database.table_counts()
+            self.assertEqual(counts['poll_runs'], 2)
+            self.assertEqual(counts['register_observations'], 27)
+            self.assertEqual(FakeModbusClient.calls[0], (53002, 1, 1))
+            self.assertEqual(FakeModbusClient.calls[-1], (50003, 2, 1))
+
+            collector.set_recording_enabled(False)
+            before = database.table_counts()
+            collector._collect_fast()
+            after = database.table_counts()
+            self.assertFalse(collector.snapshot()['collector']['recording_enabled'])
+            self.assertEqual(after['poll_runs'], before['poll_runs'])
+            self.assertEqual(after['register_observations'], before['register_observations'])
+
+            collector.set_recording_enabled(True)
+            collector._collect_fast()
+            self.assertEqual(database.table_counts()['poll_runs'], before['poll_runs'] + 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

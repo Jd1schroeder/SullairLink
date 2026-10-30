@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.tmp/
+data/*.sqlite3
+data/*.sqlite3-wal
+data/*.sqlite3-shm
+*.log
+.env
+.env.*
+!.env.example
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.zip
+*.whl

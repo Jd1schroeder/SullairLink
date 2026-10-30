@@ -1,0 +1,555 @@
+"""SQLite storage for SullairLink register observations.
+
+This module stores local monitoring data only.  It never performs Modbus I/O
+and exposes no write-command path.  A collector can record a completed poll
+through :meth:`SullairDatabase.record_poll` without coupling database writes
+to the HTTP request handler.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any, Iterable, Iterator, Mapping
+
+from register_library import (
+    ALL_REGISTERS,
+    SPECIFICATION,
+    SPECIFICATION_URL,
+    RegisterDefinition,
+)
+
+
+DEFAULT_DATABASE_PATH = Path("data") / "sullairlink.sqlite3"
+SCHEMA_VERSION = 1
+
+
+def utc_now() -> str:
+    """Return an ISO-8601 UTC timestamp suitable for SQLite text storage."""
+
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace(
+        "+00:00", "Z"
+    )
+
+
+def _timestamp(value: datetime | str | None) -> str:
+    if value is None:
+        return utc_now()
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace(
+            "+00:00", "Z"
+        )
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterObservation:
+    """One read result from a documented register definition."""
+
+    register_key: str
+    raw_words: tuple[int, ...] = ()
+    captured_at_utc: str | None = None
+    source: str = "scheduled"
+    decoded_numeric: float | None = None
+    decoded_text: str | None = None
+    decoded_json: Any | None = None
+    unit: str | None = None
+    status: str = "ok"
+    error_code: str | None = None
+    error_text: str | None = None
+    response_ms: int | None = None
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS schema_metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS compressors (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 502,
+    device_id INTEGER NOT NULL DEFAULT 1,
+    model TEXT,
+    serial_number TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL,
+    UNIQUE(host, port, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS catalog_versions (
+    id INTEGER PRIMARY KEY,
+    version_key TEXT NOT NULL UNIQUE,
+    specification TEXT NOT NULL,
+    specification_url TEXT,
+    catalog_hash TEXT NOT NULL,
+    definition_count INTEGER NOT NULL,
+    physical_address_count INTEGER NOT NULL,
+    created_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS register_definitions (
+    id INTEGER PRIMARY KEY,
+    catalog_version_id INTEGER NOT NULL,
+    register_key TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    documented_address INTEGER NOT NULL,
+    documented_address_end INTEGER NOT NULL,
+    wire_address INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    function_code INTEGER,
+    access_class TEXT NOT NULL,
+    description TEXT NOT NULL,
+    category TEXT NOT NULL,
+    metric TEXT,
+    unit TEXT,
+    scale REAL NOT NULL,
+    raw_type TEXT NOT NULL,
+    decoder TEXT,
+    minimum_value REAL,
+    default_value REAL,
+    maximum_value REAL,
+    implementation_status TEXT NOT NULL,
+    documented_write_capable INTEGER NOT NULL CHECK (documented_write_capable IN (0, 1)),
+    application_read_only INTEGER NOT NULL CHECK (application_read_only IN (0, 1)),
+    notes TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (catalog_version_id) REFERENCES catalog_versions(id),
+    UNIQUE(catalog_version_id, register_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_register_definitions_address
+    ON register_definitions(catalog_version_id, documented_address);
+
+CREATE TABLE IF NOT EXISTS poll_runs (
+    id INTEGER PRIMARY KEY,
+    compressor_id INTEGER NOT NULL,
+    catalog_version_id INTEGER NOT NULL,
+    started_at_utc TEXT NOT NULL,
+    finished_at_utc TEXT NOT NULL,
+    poll_group TEXT NOT NULL,
+    source TEXT NOT NULL,
+    connection_state TEXT NOT NULL,
+    request_count INTEGER NOT NULL DEFAULT 0,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    error_count INTEGER NOT NULL DEFAULT 0,
+    error_text TEXT,
+    FOREIGN KEY (compressor_id) REFERENCES compressors(id),
+    FOREIGN KEY (catalog_version_id) REFERENCES catalog_versions(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_poll_runs_compressor_time
+    ON poll_runs(compressor_id, started_at_utc);
+
+CREATE TABLE IF NOT EXISTS register_observations (
+    id INTEGER PRIMARY KEY,
+    poll_run_id INTEGER NOT NULL,
+    compressor_id INTEGER NOT NULL,
+    register_definition_id INTEGER NOT NULL,
+    captured_at_utc TEXT NOT NULL,
+    source TEXT NOT NULL,
+    raw_word_0 INTEGER,
+    raw_word_1 INTEGER,
+    raw_words_json TEXT,
+    decoded_numeric REAL,
+    decoded_text TEXT,
+    decoded_json TEXT,
+    unit TEXT,
+    status TEXT NOT NULL,
+    error_code TEXT,
+    error_text TEXT,
+    response_ms INTEGER,
+    FOREIGN KEY (poll_run_id) REFERENCES poll_runs(id),
+    FOREIGN KEY (compressor_id) REFERENCES compressors(id),
+    FOREIGN KEY (register_definition_id) REFERENCES register_definitions(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_observations_register_time
+    ON register_observations(compressor_id, register_definition_id, captured_at_utc);
+
+CREATE INDEX IF NOT EXISTS idx_observations_poll
+    ON register_observations(poll_run_id);
+
+CREATE TABLE IF NOT EXISTS alarm_events (
+    id INTEGER PRIMARY KEY,
+    compressor_id INTEGER NOT NULL,
+    register_definition_id INTEGER NOT NULL,
+    alarm_type TEXT NOT NULL,
+    code_or_bit INTEGER,
+    label TEXT,
+    first_seen_at_utc TEXT NOT NULL,
+    last_seen_at_utc TEXT NOT NULL,
+    cleared_at_utc TEXT,
+    occurrence_count INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (compressor_id) REFERENCES compressors(id),
+    FOREIGN KEY (register_definition_id) REFERENCES register_definitions(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_alarm_events_current
+    ON alarm_events(compressor_id, cleared_at_utc, last_seen_at_utc);
+
+CREATE TABLE IF NOT EXISTS metric_rollups (
+    id INTEGER PRIMARY KEY,
+    compressor_id INTEGER NOT NULL,
+    register_definition_id INTEGER NOT NULL,
+    bucket_start_utc TEXT NOT NULL,
+    bucket_seconds INTEGER NOT NULL,
+    sample_count INTEGER NOT NULL,
+    first_numeric REAL,
+    minimum_numeric REAL,
+    average_numeric REAL,
+    maximum_numeric REAL,
+    last_numeric REAL,
+    FOREIGN KEY (compressor_id) REFERENCES compressors(id),
+    FOREIGN KEY (register_definition_id) REFERENCES register_definitions(id),
+    UNIQUE(compressor_id, register_definition_id, bucket_start_utc, bucket_seconds)
+);
+"""
+
+
+class SullairDatabase:
+    """Small SQLite repository for local, offline monitoring data."""
+
+    def __init__(self, path: str | Path = DEFAULT_DATABASE_PATH):
+        self.path = Path(path)
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA busy_timeout = 10000")
+            yield connection
+        finally:
+            connection.close()
+
+    def initialize(self) -> None:
+        """Create the schema and configure SQLite for a local writer."""
+
+        with self._connect() as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.execute("PRAGMA synchronous = NORMAL")
+            connection.executescript(SCHEMA_SQL)
+            connection.execute(
+                "INSERT INTO schema_metadata(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                ("schema_version", str(SCHEMA_VERSION)),
+            )
+            connection.commit()
+
+    def ensure_compressor(
+        self,
+        *,
+        name: str = "Sullair STS",
+        host: str = "169.254.1.3",
+        port: int = 502,
+        device_id: int = 1,
+        model: str | None = None,
+        serial_number: str | None = None,
+    ) -> int:
+        """Create or return a compressor identity without contacting hardware."""
+
+        now = utc_now()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO compressors
+                    (name, host, port, device_id, model, serial_number,
+                     created_at_utc, updated_at_utc)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(host, port, device_id) DO UPDATE SET
+                    name=excluded.name,
+                    model=COALESCE(excluded.model, compressors.model),
+                    serial_number=COALESCE(excluded.serial_number, compressors.serial_number),
+                    updated_at_utc=excluded.updated_at_utc
+                """,
+                (name, host, port, device_id, model, serial_number, now, now),
+            )
+            row = connection.execute(
+                "SELECT id FROM compressors WHERE host=? AND port=? AND device_id=?",
+                (host, port, device_id),
+            ).fetchone()
+            connection.commit()
+        assert row is not None
+        return int(row["id"])
+
+    def sync_catalog(
+        self,
+        *,
+        definitions: Iterable[RegisterDefinition] = ALL_REGISTERS,
+        version_key: str | None = None,
+    ) -> str:
+        """Persist the Python register catalog as a versioned metadata snapshot."""
+
+        definitions = tuple(definitions)
+        serialized = [definition.to_dict() for definition in definitions]
+        catalog_blob = json.dumps(serialized, sort_keys=True, separators=(",", ":"))
+        catalog_hash = hashlib.sha256(catalog_blob.encode("utf-8")).hexdigest()
+        version_key = version_key or f"{SCHEMA_VERSION}-{catalog_hash[:16]}"
+        physical_addresses = sum(len(definition.addresses) for definition in definitions)
+        now = utc_now()
+
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO catalog_versions
+                    (version_key, specification, specification_url, catalog_hash,
+                     definition_count, physical_address_count, created_at_utc)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(version_key) DO UPDATE SET
+                    specification=excluded.specification,
+                    specification_url=excluded.specification_url,
+                    catalog_hash=excluded.catalog_hash,
+                    definition_count=excluded.definition_count,
+                    physical_address_count=excluded.physical_address_count
+                """,
+                (
+                    version_key,
+                    SPECIFICATION,
+                    SPECIFICATION_URL,
+                    catalog_hash,
+                    len(definitions),
+                    physical_addresses,
+                    now,
+                ),
+            )
+            catalog_row = connection.execute(
+                "SELECT id FROM catalog_versions WHERE version_key=?",
+                (version_key,),
+            ).fetchone()
+            assert catalog_row is not None
+            catalog_id = int(catalog_row["id"])
+
+            for definition in definitions:
+                data = definition.to_dict()
+                connection.execute(
+                    """
+                    INSERT INTO register_definitions (
+                        catalog_version_id, register_key, tag,
+                        documented_address, documented_address_end, wire_address,
+                        width, function_code, access_class, description, category,
+                        metric, unit, scale, raw_type, decoder,
+                        minimum_value, default_value, maximum_value,
+                        implementation_status, documented_write_capable,
+                        application_read_only, notes
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(catalog_version_id, register_key) DO UPDATE SET
+                        tag=excluded.tag,
+                        documented_address=excluded.documented_address,
+                        documented_address_end=excluded.documented_address_end,
+                        wire_address=excluded.wire_address,
+                        width=excluded.width,
+                        function_code=excluded.function_code,
+                        access_class=excluded.access_class,
+                        description=excluded.description,
+                        category=excluded.category,
+                        metric=excluded.metric,
+                        unit=excluded.unit,
+                        scale=excluded.scale,
+                        raw_type=excluded.raw_type,
+                        decoder=excluded.decoder,
+                        minimum_value=excluded.minimum_value,
+                        default_value=excluded.default_value,
+                        maximum_value=excluded.maximum_value,
+                        implementation_status=excluded.implementation_status,
+                        documented_write_capable=excluded.documented_write_capable,
+                        application_read_only=excluded.application_read_only,
+                        notes=excluded.notes
+                    """,
+                    (
+                        catalog_id,
+                        data["key"],
+                        data["tag"],
+                        data["documented_address"],
+                        data["documented_address_end"],
+                        data["wire_address"],
+                        data["width"],
+                        data["function_code"],
+                        data["access"],
+                        data["description"],
+                        data["category"],
+                        data["metric"],
+                        data["unit"],
+                        data["scale"],
+                        data["raw_type"],
+                        data["decoder"],
+                        data["minimum"],
+                        data["default"],
+                        data["maximum"],
+                        data["implementation_status"],
+                        int(bool(data["documented_write_capable"])),
+                        int(bool(data["application_read_only"])),
+                        data["notes"],
+                    ),
+                )
+            connection.commit()
+        return version_key
+
+    def record_poll(
+        self,
+        *,
+        compressor_id: int,
+        catalog_version: str,
+        poll_group: str,
+        source: str,
+        connection_state: str,
+        observations: Iterable[RegisterObservation],
+        started_at_utc: str | None = None,
+        finished_at_utc: str | None = None,
+        error_text: str | None = None,
+    ) -> int:
+        """Store one completed poll and its register observations atomically."""
+
+        observations = tuple(observations)
+        started = _timestamp(started_at_utc)
+        finished = _timestamp(finished_at_utc)
+
+        with self._connect() as connection:
+            catalog_row = connection.execute(
+                "SELECT id FROM catalog_versions WHERE version_key=?",
+                (catalog_version,),
+            ).fetchone()
+            if catalog_row is None:
+                raise KeyError(f"Unknown catalog version: {catalog_version}")
+            catalog_id = int(catalog_row["id"])
+
+            definition_ids: dict[str, int] = {}
+            for observation in observations:
+                row = connection.execute(
+                    """
+                    SELECT id FROM register_definitions
+                    WHERE catalog_version_id=? AND register_key=?
+                    """,
+                    (catalog_id, observation.register_key),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(
+                        f"Register {observation.register_key!r} is not in catalog {catalog_version}"
+                    )
+                definition_ids[observation.register_key] = int(row["id"])
+
+            success_count = sum(observation.status == "ok" for observation in observations)
+            error_count = len(observations) - success_count
+            connection.execute(
+                """
+                INSERT INTO poll_runs (
+                    compressor_id, catalog_version_id, started_at_utc,
+                    finished_at_utc, poll_group, source, connection_state,
+                    request_count, success_count, error_count, error_text
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    compressor_id,
+                    catalog_id,
+                    started,
+                    finished,
+                    poll_group,
+                    source,
+                    connection_state,
+                    len(observations),
+                    success_count,
+                    error_count,
+                    error_text,
+                ),
+            )
+            poll_run_id = int(connection.execute("SELECT last_insert_rowid()").fetchone()[0])
+
+            for observation in observations:
+                raw_words = list(observation.raw_words)
+                connection.execute(
+                    """
+                    INSERT INTO register_observations (
+                        poll_run_id, compressor_id, register_definition_id,
+                        captured_at_utc, source, raw_word_0, raw_word_1,
+                        raw_words_json, decoded_numeric, decoded_text,
+                        decoded_json, unit, status, error_code, error_text,
+                        response_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        poll_run_id,
+                        compressor_id,
+                        definition_ids[observation.register_key],
+                        _timestamp(observation.captured_at_utc or finished),
+                        observation.source or source,
+                        raw_words[0] if len(raw_words) > 0 else None,
+                        raw_words[1] if len(raw_words) > 1 else None,
+                        json.dumps(raw_words),
+                        observation.decoded_numeric,
+                        observation.decoded_text,
+                        json.dumps(observation.decoded_json)
+                        if observation.decoded_json is not None
+                        else None,
+                        observation.unit,
+                        observation.status,
+                        observation.error_code,
+                        observation.error_text,
+                        observation.response_ms,
+                    ),
+                )
+            connection.commit()
+        return poll_run_id
+
+    def table_counts(self) -> dict[str, int]:
+        """Return row counts for operational diagnostics and tests."""
+
+        tables = (
+            "schema_metadata",
+            "compressors",
+            "catalog_versions",
+            "register_definitions",
+            "poll_runs",
+            "register_observations",
+            "alarm_events",
+            "metric_rollups",
+        )
+        with self._connect() as connection:
+            return {
+                table: int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+                for table in tables
+            }
+
+    def latest_observations(
+        self,
+        *,
+        compressor_id: int,
+        register_key: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return recent observations for local dashboard/history consumers."""
+
+        query = """
+            SELECT o.*, d.register_key, d.tag, d.description, d.metric
+            FROM register_observations o
+            JOIN register_definitions d ON d.id=o.register_definition_id
+            WHERE o.compressor_id=?
+        """
+        params: list[Any] = [compressor_id]
+        if register_key is not None:
+            query += " AND d.register_key=?"
+            params.append(register_key)
+        query += " ORDER BY o.captured_at_utc DESC LIMIT ?"
+        params.append(max(1, min(limit, 10_000)))
+        with self._connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+
+__all__ = [
+    "DEFAULT_DATABASE_PATH",
+    "RegisterObservation",
+    "SullairDatabase",
+    "SCHEMA_VERSION",
+    "utc_now",
+]

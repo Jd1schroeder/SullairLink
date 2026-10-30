@@ -1,0 +1,750 @@
+"""SullairLink proof-of-concept: local, read-only Modbus TCP dashboard.
+
+Run: python -u sullair_dashboard.py
+Open: http://127.0.0.1:8765
+Requires: pymodbus 3.16.1
+"""
+
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import threading
+from urllib.parse import parse_qs, urlparse
+from pymodbus.client import ModbusTcpClient
+from collector import PollingCollector, modbus_lock as read_lock
+from register_library import (
+    ALL_REGISTERS,
+    DOCUMENTATION_GAPS,
+    catalog_summary,
+    get_register,
+)
+from storage.database import SullairDatabase
+
+# Sullair I/O module J19, previously confirmed reachable over Modbus TCP.
+COMPRESSOR_IP = '169.254.1.3'
+MODBUS_PORT = 502
+DEVICE_ID = 1
+WEB_HOST = '127.0.0.1'  # Restrict dashboard to this laptop.
+WEB_PORT = 8765
+POLL_SECONDS = 5
+
+def _dashboard_kind(register):
+    """Map catalog metadata to the dashboard's existing display types."""
+
+    if register.decoder == 'bitfield':
+        return 'bits'
+    if register.unit == 'V':
+        return 'volts'
+    if register.unit == 'PSIG':
+        return 'psig'
+    if register.unit == 'degF':
+        return 'fahrenheit'
+    if register.width == 2:
+        if register.unit == 'minutes' or register.metric == 'sample_minutes':
+            return 'minutes32'
+        return 'uint32'
+    return 'raw'
+
+
+# The dashboard's live and counter views now use the catalog as their source
+# of truth.  The tuple shape is retained to keep the existing UI/API stable.
+_LIVE_KEYS = [
+    ('fault', 'fault'),
+    ('mode', 'mode'),
+    ('state', 'state'),
+    ('sump', 'sump_pressure'),
+    ('discharge', 'package_discharge_pressure'),
+    ('oil', 'oil_pressure'),
+    ('network', 'network_pressure'),
+    ('temperature', 'discharge_temperature'),
+    ('power', 'package_power'),
+    ('current', 'vfd_motor_current'),
+    ('delivery', 'delivery_percentage'),
+    ('airflow', 'air_delivery'),
+]
+REGISTERS = [
+    (key, get_register(catalog_key).description, get_register(catalog_key).address,
+     _dashboard_kind(get_register(catalog_key)))
+    for key, catalog_key in _LIVE_KEYS
+]
+
+_COUNTER_KEYS = [
+    ('machine_hours', 'machine_powered_time'),
+    ('enabled_hours', 'compressor_enabled_time'),
+    ('run_hours', 'motor_running_time'),
+    ('loaded_hours', 'compressor_loaded_time'),
+    ('full_load_hours', 'full_load_time'),
+    ('starts', 'motor_starts'),
+    ('cycles', 'load_cycles'),
+]
+COUNTERS = [
+    (key, get_register(catalog_key).description, get_register(catalog_key).address,
+     'minutes' if get_register(catalog_key).unit == 'minutes' else 'count')
+    for key, catalog_key in _COUNTER_KEYS
+]
+
+
+def _extended_group(register):
+    """Choose the existing dashboard section for a catalog entry."""
+
+    if register.key == 'superseq_state' or register.category == 'controller_diagnostics':
+        return 'Controller diagnostics'
+    if register.category == 'parameter_change_diagnostics':
+        return 'Parameter change diagnostics'
+    if register.category == 'digital_io':
+        return 'Digital inputs and outputs'
+    if register.category == 'analog_input':
+        return 'Additional analog sensors'
+    if register.category == 'warnings':
+        return 'Active warnings and dryer fault'
+    if register.category == 'sequencing':
+        if register.key.startswith('sequence_capacity_'):
+            return 'Sequencing capacity'
+        if register.key.startswith('sequence_hours_'):
+            return 'Sequencing hours'
+        if register.key.startswith('sequence_mode_'):
+            return 'Sequencing mode'
+        return 'Sequencing supervisor'
+    if register.category == 'vfd':
+        if register.key.startswith('vfd_recent_capacity_'):
+            return 'VFD recent capacity histogram'
+        if register.key.startswith('vfd_lifetime_capacity_'):
+            return 'VFD lifetime capacity histogram'
+        return 'VFD recent statistics'
+    return None
+
+
+# Optional features may return Modbus exception 02; those are not zero
+# readings. Only entries already marked as implemented in the POC are included
+# in this on-demand scan.
+EXTENDED = {}
+for register in ALL_REGISTERS:
+    if register.implementation_status != 'poc_extended':
+        continue
+    group = _extended_group(register)
+    if group is None:
+        continue
+    EXTENDED.setdefault(group, []).append(
+        (register.description, register.address, _dashboard_kind(register))
+    )
+for entries in EXTENDED.values():
+    entries.sort(key=lambda entry: entry[1])
+
+# Holding-register configuration and historical log layouts need individual
+# verification before enabling. No guessed addresses or write operations.
+PENDING_CATEGORIES = {
+    'Configuration and scheduling': 'Documented holding registers; mapping not yet implemented.',
+    'User data log': 'Documented historical log; record structure not yet implemented.',
+    'Adjustment change log': 'Documented change log; record structure not yet implemented.',
+    'VFD lifetime totals': 'Lifetime histogram implemented; remaining totals need mapping.',
+    'Additional sequencing status and pressure': 'Capacity, hours, mode and supervisor implemented; remaining fields need mapping.',
+    'Specification documentation gaps': '; '.join(
+        f'{name}: {description}' for name, description in DOCUMENTATION_GAPS.items()
+    ),
+}
+
+
+def read_extended():
+    """On-demand, sequential, read-only scan of documented register inventory."""
+    output = {'connected': False, 'time': datetime.now().isoformat(timespec='seconds'),
+              'groups': {}, 'pending': PENDING_CATEGORIES}
+    with read_lock:
+        client = ModbusTcpClient(host=COMPRESSOR_IP, port=MODBUS_PORT,
+                                 timeout=2, retries=0)
+        try:
+            if not client.connect():
+                output['error'] = 'TCP connection failed'
+                return output
+            output['connected'] = True
+            for group, entries in EXTENDED.items():
+                values = []
+                for label, register, kind in entries:
+                    item = {'label': label, 'register': register, 'value': None,
+                            'unit': '', 'kind': kind}
+                    try:
+                        count = 2 if kind in ('minutes32','uint32') else 1
+                        response = client.read_input_registers(
+                            address=register-1, count=count, device_id=DEVICE_ID)
+                        if response.isError():
+                            item['error'] = str(response)
+                        else:
+                            raw = response.registers
+                            item['raw'] = raw
+                            if count == 2:
+                                item['value'] = raw[0]*65536 + raw[1]
+                                if kind == 'minutes32':
+                                    item['unit'] = 'minutes'
+                            elif kind == 'volts':
+                                item['value'] = round(raw[0]/100, 2)
+                                item['unit'] = 'V'
+                            elif kind in ('psig','fahrenheit'):
+                                item['value'] = round(raw[0]/16, 2)
+                                item['unit'] = 'PSIG' if kind == 'psig' else '°F'
+                            elif kind == 'bits':
+                                item['value'] = f'0x{raw[0]:04X}'
+                                item['active_bits'] = [i for i in range(16) if raw[0] & (1<<i)]
+                            else:
+                                item['value'] = raw[0]
+                    except Exception as exc:
+                        item['error'] = f'{type(exc).__name__}: {exc}'
+                    values.append(item)
+                output['groups'][group] = values
+        except Exception as exc:
+            output['error'] = f'{type(exc).__name__}: {exc}'
+        finally:
+            client.close()
+    return output
+
+HTML = r'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SullairLink | Live Monitor</title>
+<style>
+:root{font-family:system-ui,Segoe UI,Arial,sans-serif;color:#e7edf6;background:#0b1220;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0 auto;padding:26px;max-width:1200px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:27px;margin:0}.sub{color:#9aacc2;margin:7px 0 22px}
+.pill{padding:8px 13px;border-radius:30px;background:#26364c;color:#d6e2ef;font-weight:700}
+.pill.ok{background:#123d30;color:#91f2c4}.pill.bad{background:#4c2429;color:#ffb5bb}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.card{border:1px solid #29384d;border-radius:13px;padding:19px;background:#142034;min-height:145px}
+.label{font-size:13px;color:#a7b8cc;min-height:35px}.value{font-size:31px;font-weight:750;letter-spacing:-1px;margin-top:9px}
+.meta{font-size:12px;color:#8ca0b9;margin-top:12px}.note{color:#b4c4d8;line-height:1.5;margin-top:22px;font-size:13px}
+ .footer{color:#8398b3;margin-top:16px;font-size:12px}h2{font-size:18px;margin:30px 0 14px;color:#e7edf6}.value{overflow-wrap:anywhere}.card.counter{min-height:125px}
+ .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}.toolbar input{min-width:300px;padding:9px 11px;border:1px solid #394c65;border-radius:7px;background:#101a2a;color:#e7edf6}.toolbar button{padding:9px 12px;border:1px solid #49627e;border-radius:7px;background:#26364c;color:#e7edf6;cursor:pointer}.toolbar button:disabled{opacity:.6;cursor:wait}.table-wrap{overflow:auto;max-height:650px;border:1px solid #29384d;border-radius:10px;background:#101a2a}table{border-collapse:collapse;min-width:1350px;width:100%;font-size:12px}th,td{padding:9px 10px;border-bottom:1px solid #29384d;text-align:left;vertical-align:top}th{position:sticky;top:0;background:#1a2a40;color:#d6e2ef;z-index:1}td.addr,td.width,td.function{text-align:right;white-space:nowrap}td.code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap}.nav{color:#91c8ff;text-decoration:none;font-weight:700}.nav:hover{text-decoration:underline}
+</style>
+<style>
+tbody tr{cursor:pointer}tbody tr:hover{background:#18273a}.modal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(3,8,16,.78);z-index:10}.modal[hidden]{display:none}.modal-panel{position:relative;width:min(900px,100%);max-height:90vh;overflow:auto;padding:26px;border:1px solid #49627e;border-radius:14px;background:#142034;box-shadow:0 20px 70px rgba(0,0,0,.45)}.modal-close{position:absolute;right:18px;top:15px;border:0;background:transparent;color:#a7b8cc;font-size:26px;cursor:pointer}.modal-panel h2{margin:0 40px 6px 0}.detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:18px 0}.detail{padding:10px;border:1px solid #29384d;border-radius:8px;background:#101a2a}.detail-label{display:block;color:#8ca0b9;font-size:11px;text-transform:uppercase;letter-spacing:.05em}.detail-value{display:block;margin-top:4px;overflow-wrap:anywhere}.live-box{margin-top:18px;padding:16px;border:1px solid #396b61;border-radius:10px;background:#102b2b}.live-box h3{margin:0 0 8px;font-size:16px}.live-value{font-size:24px;font-weight:700;overflow-wrap:anywhere}.live-raw{color:#9aacc2;margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}.modal-actions{display:flex;gap:10px;margin-top:14px}.modal-actions button{padding:9px 12px;border:1px solid #49627e;border-radius:7px;background:#26364c;color:#e7edf6;cursor:pointer}.modal-actions button:disabled{opacity:.6;cursor:wait}
+</style>
+</head>
+<body>
+<header>
+  <button id="loggingToggle" type="button" class="pill" onclick="toggleLogging()">Database logging: ON</button>
+  <a class="nav" href="/registers">Register Definitions</a>
+  <div><h1>SullairLink</h1><div class="sub">Live compressor monitor · I/O module J19 · 169.254.1.3:502</div></div>
+  <div id="status" class="pill">Connecting…</div>
+</header>
+<h2>Live Measurements</h2>
+<main id="cards" class="grid"></main>
+<h2>Operating Hours &amp; Cycles</h2>
+<section id="counters" class="grid"></section>
+<h2>Extended STS Register Inventory</h2>
+<p class="sub">On-demand diagnostic scan. Optional registers may be unsupported on this machine. Scanning may take time; no writes are issued.</p>
+<button id="scan" type="button" onclick="scanExtended()">Scan documented extended registers</button>
+<div id="scanStatus" class="footer">Not scanned yet.</div>
+<section id="extended"></section>
+<script>
+async function scanExtended() {
+ const button=document.getElementById('scan');
+ const status=document.getElementById('scanStatus');
+ const root=document.getElementById('extended');
+ button.disabled=true;status.textContent='Scanning extended registers…';
+ try {
+  const response=await fetch('/api/extended',{cache:'no-store'});
+  if(!response.ok)throw Error('HTTP '+response.status);
+  const data=await response.json();root.replaceChildren();
+  for(const [name,items] of Object.entries(data.groups||{})) {
+   const h=document.createElement('h2');h.textContent=name;root.appendChild(h);
+   const grid=document.createElement('section');grid.className='grid';root.appendChild(grid);
+   for(const item of items) {
+    const card=document.createElement('div');card.className='card counter';
+    const label=document.createElement('div');label.className='label';label.textContent=item.label;
+    const val=document.createElement('div');val.className='value';
+    val.textContent=item.error?'Unsupported / error':String(item.value ?? '—')+(item.unit?' '+item.unit:'');
+    const meta=document.createElement('div');meta.className='meta';
+    meta.textContent='Input '+item.register+(item.error?' · '+item.error:' · raw '+JSON.stringify(item.raw));
+    card.append(label,val,meta);grid.appendChild(card);
+   }
+  }
+  const h=document.createElement('h2');h.textContent='Pending verification';root.appendChild(h);
+  for(const [name,description] of Object.entries(data.pending||{})) {
+   const p=document.createElement('p');p.className='note';p.textContent=name+' — '+description;root.appendChild(p);
+  }
+  status.textContent='Scan completed: '+data.time+(data.error?' · '+data.error:'');
+ }catch(err){status.textContent='Scan error: '+err;}
+ finally{button.disabled=false;}
+}
+</script>
+<script>
+let registerLibrary=[];
+function renderRegisterLibrary() {
+ const query=(document.getElementById('registerFilter').value||'').trim().toLowerCase();
+ const rows=query ? registerLibrary.filter(item => [item.key,item.tag,item.description,item.category,item.metric,item.unit,item.implementation_status].join(' ').toLowerCase().includes(query)) : registerLibrary;
+ const body=document.getElementById('registerRows');body.replaceChildren();
+ const fragment=document.createDocumentFragment();
+ for(const item of rows) {
+  const tr=document.createElement('tr');
+  const cells=[item.key,item.tag,item.description,item.documented_address,item.wire_address,item.width,item.function_code ?? 'Validate',item.metric||'',item.unit||'',item.access,item.implementation_status];
+  cells.forEach((value,index)=>{const td=document.createElement('td');td.textContent=String(value);if(index===0||index===1)td.className='code';if(index>=3&&index<=6)td.classList.add(index===5?'width':index===6?'function':'addr');tr.appendChild(td);});
+  fragment.appendChild(tr);
+ }
+ body.appendChild(fragment);
+ const shown=rows.length===registerLibrary.length?`${rows.length} definitions`:`${rows.length} of ${registerLibrary.length} definitions`;
+ document.getElementById('registerStatus').textContent=shown;
+}
+async function loadRegisterLibrary() {
+ const button=document.getElementById('loadRegisters');const filter=document.getElementById('registerFilter');const status=document.getElementById('registerStatus');
+ button.disabled=true;status.textContent='Loading register catalog…';
+ try {
+  const response=await fetch('/api/registers',{cache:'no-store'});if(!response.ok)throw Error('HTTP '+response.status);
+  const data=await response.json();registerLibrary=data.registers||[];filter.disabled=false;document.getElementById('registerTable').hidden=false;renderRegisterLibrary();
+ } catch(err) {status.textContent='Register catalog error: '+err;}
+ finally {button.disabled=false;}
+}
+</script>
+<div class="note">Read-only Modbus monitoring. Pressure and discharge-temperature scaling (raw ÷ 16) is supported by comparison with the controller HMI; values may differ slightly when sampled at different times. Other analog values and numeric state/mode/fault codes remain raw. Operating times are controller minute counters displayed as hours:minutes. Historical loaded percentage is derived from accumulated loaded and motor-running minutes, not current compressor capacity.</div>
+<div id="updated" class="footer">Waiting for first reading…</div>
+<script>
+const defs = [
+ ['discharge','Package discharge pressure'],['sump','Sump pressure'],['network','Network pressure'],
+ ['oil','Oil pressure'],['temperature','Discharge temperature'],['power','Power'],
+ ['current','Motor current'],['delivery','Delivery percentage'],['airflow','Air delivery'],
+ ['state','Operating state'],['mode','Operating mode'],['fault','Fault information']
+];
+const counterDefs = [
+ ['machine_hours','Machine powered'],['enabled_hours','Compressor enabled'],
+ ['run_hours','Motor running'],['loaded_hours','Compressor loaded'],
+ ['full_load_hours','Full-load time'],['starts','Motor starts'],
+ ['cycles','Load cycles'],['loaded_ratio','Historical loaded percentage'],
+ ['unloaded_hours','Running but unloaded']
+];
+function createCards(containerId, definitions, extraClass='') {
+ const container = document.getElementById(containerId);
+ for (const [key,label] of definitions) {
+  const el = document.createElement('div');
+  el.className = 'card ' + extraClass;
+  el.dataset.key = key;
+  el.innerHTML = '<div class="label"></div><div class="value">—</div><div class="meta">Awaiting register</div>';
+  el.querySelector('.label').textContent = label;
+  container.appendChild(el);
+ }
+}
+createCards('cards', defs);
+createCards('counters', counterDefs, 'counter');
+const cards = document.getElementById('cards');
+let polling = false;
+let loggingRequest = false;
+function updateLoggingButton(data) {
+ const enabled = !!(data.collector && data.collector.recording_enabled);
+ const button = document.getElementById('loggingToggle');
+ button.textContent = 'Database logging: ' + (enabled ? 'ON' : 'OFF');
+ button.className = 'pill ' + (enabled ? 'ok' : 'bad');
+ button.title = enabled ? 'Live polls are being saved to SQLite' : 'Live polls are not being saved to SQLite';
+}
+async function toggleLogging() {
+ if (loggingRequest) return;
+ loggingRequest = true;
+ const button = document.getElementById('loggingToggle');
+ button.disabled = true;
+ try {
+  const enabled = button.textContent.endsWith('ON');
+  const response = await fetch('/api/logging', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled:!enabled}), cache:'no-store'});
+  if (!response.ok) throw Error('HTTP ' + response.status);
+  updateLoggingButton(await response.json());
+ } catch (err) {
+  button.title = 'Logging toggle error: ' + err;
+ } finally {
+  button.disabled = false;
+  loggingRequest = false;
+ }
+}
+async function update() {
+ if (polling) return;
+ polling = true;
+ try {
+  const response = await fetch('/api/read', {cache:'no-store'});
+  if (!response.ok) throw Error('HTTP ' + response.status);
+  const data = await response.json();
+  updateLoggingButton(data);
+  const status = document.getElementById('status');
+  status.textContent = data.connected ? 'TCP CONNECTED' : 'OFFLINE';
+  status.className = 'pill ' + (data.connected ? 'ok' : 'bad');
+  for (const [key] of defs) {
+   const card = cards.querySelector(`[data-key="${key}"]`);
+   const item = data.values[key];
+   card.querySelector('.value').textContent = item && item.value !== null
+    ? String(item.value) + (item.unit ? ' ' + item.unit : '') : '—';
+   card.querySelector('.meta').textContent = item
+    ? (item.error || `Register ${item.register} · ${item.verified ? 'Scaled' : 'Raw / unverified'}`)
+    : 'No data';
+  }
+  for (const [key] of counterDefs) {
+   const card = document.querySelector(`#counters [data-key="${key}"]`);
+   const item = data.counters && data.counters[key];
+   card.querySelector('.value').textContent = item && item.value !== null ? String(item.value) + (item.unit ? ' ' + item.unit : '') : '—';
+   card.querySelector('.meta').textContent = item ? (item.error || item.note || (item.register ? `Registers ${item.register}–${item.register+1} · HMI checked` : 'Calculated')) : 'No data';
+  }
+  document.getElementById('updated').textContent = 'Last poll: ' + data.time + (data.error ? ' · ' + data.error : '');
+ } catch (err) {
+  document.getElementById('status').textContent = 'DASHBOARD ERROR';
+  document.getElementById('status').className = 'pill bad';
+  document.getElementById('updated').textContent = String(err);
+ } finally {
+  polling = false;
+ }
+}
+update();
+setInterval(update, 5000);
+</script>
+</body>
+</html>'''
+
+REGISTER_HTML = r'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SullairLink | Register Definitions</title>
+<style>
+:root{font-family:system-ui,Segoe UI,Arial,sans-serif;color:#e7edf6;background:#0b1220;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0 auto;padding:26px;max-width:1500px}a{color:#91c8ff}h1{font-size:27px;margin:0}.sub{color:#9aacc2;margin:7px 0 22px}.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0}.toolbar input{min-width:420px;padding:10px 12px;border:1px solid #394c65;border-radius:7px;background:#101a2a;color:#e7edf6}.status{color:#9aacc2;font-size:13px;margin:12px 0}.table-wrap{overflow:auto;max-height:calc(100vh - 190px);border:1px solid #29384d;border-radius:10px;background:#101a2a}table{border-collapse:collapse;min-width:2350px;width:100%;font-size:12px}th,td{padding:9px 10px;border-bottom:1px solid #29384d;text-align:left;vertical-align:top}th{position:sticky;top:0;background:#1a2a40;color:#d6e2ef;z-index:1}td.addr,td.width,td.function{text-align:right;white-space:nowrap}td.code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap}.back{display:inline-block;margin-bottom:22px}.preview button{padding:5px 8px;border:1px solid #49627e;border-radius:6px;background:#26364c;color:#e7edf6;cursor:pointer}.preview button:disabled{opacity:.6;cursor:wait}.preview-output{display:block;color:#9aacc2;margin-top:5px;max-width:260px;white-space:normal;overflow-wrap:anywhere}
+</style>
+<style>
+tbody tr{cursor:pointer}tbody tr:hover{background:#18273a}.modal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(3,8,16,.78);z-index:10}.modal[hidden]{display:none}.modal-panel{position:relative;width:min(900px,100%);max-height:90vh;overflow:auto;padding:26px;border:1px solid #49627e;border-radius:14px;background:#142034;box-shadow:0 20px 70px rgba(0,0,0,.45)}.modal-close{position:absolute;right:18px;top:15px;border:0;background:transparent;color:#a7b8cc;font-size:26px;cursor:pointer}.modal-panel h2{margin:0 40px 6px 0}.detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:18px 0}.detail{padding:10px;border:1px solid #29384d;border-radius:8px;background:#101a2a}.detail-label{display:block;color:#8ca0b9;font-size:11px;text-transform:uppercase;letter-spacing:.05em}.detail-value{display:block;margin-top:4px;overflow-wrap:anywhere}.live-box{margin-top:18px;padding:16px;border:1px solid #396b61;border-radius:10px;background:#102b2b}.live-box h3{margin:0 0 8px;font-size:16px}.live-value{font-size:24px;font-weight:700;overflow-wrap:anywhere}.live-raw{color:#9aacc2;margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}.modal-actions{display:flex;gap:10px;margin-top:14px}.modal-actions button{padding:9px 12px;border:1px solid #49627e;border-radius:7px;background:#26364c;color:#e7edf6;cursor:pointer}.modal-actions button:disabled{opacity:.6;cursor:wait}
+</style>
+</head>
+<body>
+<a class="back" href="/">&larr; Back to live monitor</a>
+<h1>Register Definitions</h1>
+<div class="sub">STS Modbus register reference. Use Live Preview on an individual entry to issue one read-only request for that register or register pair.</div>
+<div class="toolbar"><input id="filter" type="search" placeholder="Filter by key, tag, category, metric, description, or address" oninput="render()"></div>
+<div id="status" class="status">Loading register catalog...</div>
+<div class="table-wrap"><table><thead><tr><th>Key</th><th>Tag</th><th>Description</th><th>Documented address</th><th>Wire address</th><th>Width</th><th>Function</th><th>Category</th><th>Metric</th><th>Unit</th><th>Scale</th><th>Raw type</th><th>Decoder</th><th>Access</th><th>Status</th><th>Live Preview</th><th>Notes</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div id="registerModal" class="modal" hidden>
+ <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <button id="modalClose" class="modal-close" type="button" aria-label="Close">&times;</button>
+  <h2 id="modalTitle">Register details</h2>
+  <div id="modalDescription" class="sub"></div>
+  <div id="modalDetails" class="detail-grid"></div>
+  <div class="live-box">
+   <h3>Live data preview</h3>
+   <div id="modalLiveValue" class="live-value">Not read</div>
+   <div id="modalLiveRaw" class="live-raw"></div>
+   <div id="modalLiveStatus" class="status"></div>
+   <div class="modal-actions"><button id="modalRefresh" type="button">Refresh live value</button></div>
+  </div>
+ </div>
+</div>
+<script>
+let catalog=[];
+function render(){
+ const q=document.getElementById('filter').value.trim().toLowerCase();
+ const rows=q?catalog.filter(item=>Object.values(item).join(' ').toLowerCase().includes(q)):catalog;
+ const body=document.getElementById('rows');body.replaceChildren();const fragment=document.createDocumentFragment();
+ for(const item of rows){
+   const tr=document.createElement('tr');tr.onclick=()=>openRegisterModal(item);
+  const values=[item.key,item.tag,item.description,item.documented_address,item.wire_address,item.width,item.function_code??'Validate',item.category,item.metric||'',item.unit||'',item.scale,item.raw_type,item.decoder||'',item.access,item.implementation_status];
+  values.forEach((value,index)=>{const td=document.createElement('td');td.textContent=String(value);if(index===0||index===1||index===11)td.className='code';if(index>=3&&index<=6)td.classList.add(index===5?'width':index===6?'function':'addr');tr.appendChild(td)});
+  const preview=document.createElement('td');preview.className='preview';
+  if(item.function_code===3||item.function_code===4){
+    const button=document.createElement('button');button.type='button';button.textContent='Open details';
+    button.onclick=(event)=>{event.stopPropagation();openRegisterModal(item)};preview.append(button);
+  } else { preview.textContent='Function validation required'; }
+  tr.appendChild(preview);
+  const notes=document.createElement('td');notes.textContent=item.notes||'';tr.appendChild(notes);fragment.appendChild(tr);
+ }
+ body.appendChild(fragment);document.getElementById('status').textContent=rows.length===catalog.length?`${rows.length} definitions`:`${rows.length} of ${catalog.length} definitions`;
+}
+ let selectedRegister=null;
+ function openRegisterModal(item){
+  selectedRegister=item;
+  document.getElementById('modalTitle').textContent=item.key+' | '+item.tag;
+  document.getElementById('modalDescription').textContent=item.description;
+  const fields=[['Documented address',item.documented_address],['Wire address',item.wire_address],['Width',item.width],['Function',item.function_code??'Validate'],['Category',item.category],['Metric',item.metric||''],['Unit',item.unit||''],['Scale',item.scale],['Raw type',item.raw_type],['Decoder',item.decoder||''],['Access',item.access],['Implementation status',item.implementation_status]];
+  const details=document.getElementById('modalDetails');details.replaceChildren();
+  for(const [label,value] of fields){const box=document.createElement('div');box.className='detail';const name=document.createElement('span');name.className='detail-label';name.textContent=label;const val=document.createElement('span');val.className='detail-value';val.textContent=String(value);box.append(name,val);details.appendChild(box)}
+  const notes=document.createElement('div');notes.className='detail';const notesLabel=document.createElement('span');notesLabel.className='detail-label';notesLabel.textContent='Notes';const notesValue=document.createElement('span');notesValue.className='detail-value';notesValue.textContent=item.notes||'';notes.append(notesLabel,notesValue);details.appendChild(notes);
+  document.getElementById('registerModal').hidden=false;
+  refreshRegisterLive();
+ }
+ function closeRegisterModal(){document.getElementById('registerModal').hidden=true;selectedRegister=null}
+ async function refreshRegisterLive(){
+  if(!selectedRegister)return;
+  const button=document.getElementById('modalRefresh');const value=document.getElementById('modalLiveValue');const raw=document.getElementById('modalLiveRaw');const status=document.getElementById('modalLiveStatus');
+  if(selectedRegister.function_code!==3&&selectedRegister.function_code!==4){button.disabled=true;value.textContent='Unavailable';raw.textContent='';status.textContent='Function code requires validation before live preview.';return}
+  button.disabled=true;value.textContent='Reading...';raw.textContent='';status.textContent='Read-only request in progress';
+  try{
+   const response=await fetch('/api/register-preview?key='+encodeURIComponent(selectedRegister.key),{cache:'no-store'});if(!response.ok)throw Error('HTTP '+response.status);
+   const data=await response.json();
+   if(data.error){value.textContent='Read error';status.textContent=data.error;return;}
+   const formatted=typeof data.value==='object'?JSON.stringify(data.value,null,2):String(data.value);
+   value.textContent=formatted+(data.unit?' '+data.unit:'');raw.textContent='Raw word(s): '+JSON.stringify(data.raw)+' | Function '+data.function_code+' | Wire address '+data.wire_address;status.textContent='Live read completed';
+  }catch(error){value.textContent='Read error';status.textContent=String(error)}
+  finally{button.disabled=false;}
+ }
+ document.getElementById('modalClose').onclick=closeRegisterModal;
+ document.getElementById('modalRefresh').onclick=refreshRegisterLive;
+ document.getElementById('registerModal').onclick=event=>{if(event.target.id==='registerModal')closeRegisterModal()};
+ document.addEventListener('keydown',event=>{if(event.key==='Escape')closeRegisterModal()});
+fetch('/api/registers',{cache:'no-store'}).then(response=>{if(!response.ok)throw Error('HTTP '+response.status);return response.json()}).then(data=>{catalog=data.registers||[];render()}).catch(error=>{document.getElementById('status').textContent='Catalog error: '+error});
+</script>
+</body>
+</html>'''
+
+
+# Avoid overlapping Modbus sessions when browser requests overlap. The lock
+# is shared with the background collector and on-demand register reads.
+DATABASE = SullairDatabase()
+COLLECTOR = PollingCollector(DATABASE)
+def _legacy_read_compressor():
+    """Legacy synchronous reader retained for compatibility during migration."""
+    result = {
+        'connected': False,
+        'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'values': {},
+        'counters': {},
+    }
+    with read_lock:
+        client = ModbusTcpClient(
+            host=COMPRESSOR_IP,
+            port=MODBUS_PORT,
+            timeout=2,
+            retries=0,
+        )
+        try:
+            if not client.connect():
+                result['error'] = 'TCP connection failed'
+                return result
+            result['connected'] = True
+            for key, label, register, kind in REGISTERS:
+                definition = get_register(register)
+                item = {
+                    'register': register,
+                    'value': None,
+                    'unit': definition.unit or '',
+                    'verified': False,
+                }
+                try:
+                    response = client.read_input_registers(
+                        address=definition.wire_address,
+                        count=definition.width,
+                        device_id=DEVICE_ID,
+                    )
+                    if response.isError():
+                        item['error'] = str(response)
+                    else:
+                        raw = response.registers[0]
+                        item['raw'] = raw
+                        if kind in ('psig', 'fahrenheit'):
+                            item.update(
+                                value=definition.decode([raw]),
+                                unit=definition.unit or '',
+                                verified=True,
+                            )
+                        elif kind == 'fahrenheit':
+                            item.update(value=round(raw / 16, 2), unit='°F', verified=True)
+                        else:
+                            item['value'] = raw
+                except Exception as exc:
+                    item['error'] = f'{type(exc).__name__}: {exc}'
+                result['values'][key] = item
+            # Read two consecutive input registers for each historical counter.
+            for key, label, register, kind in COUNTERS:
+                definition = get_register(register)
+                item = {'register': register, 'value': None, 'unit': '', 'verified': True}
+                try:
+                    response = client.read_input_registers(
+                        address=definition.wire_address,
+                        count=definition.width,
+                        device_id=DEVICE_ID,
+                    )
+                    if response.isError():
+                        item['error'] = str(response)
+                    else:
+                        high, low = response.registers
+                        total = high * 65536 + low
+                        item['raw'] = total
+                        if kind == 'minutes':
+                            item['value'] = f'{total // 60:,}:{total % 60:02d}'
+                            item['note'] = 'Hours:minutes · controller counter'
+                        else:
+                            item['value'] = f'{total:,}'
+                            item['note'] = 'Controller counter'
+                except Exception as exc:
+                    item['error'] = f'{type(exc).__name__}: {exc}'
+                result['counters'][key] = item
+
+            # Derive utilization only when both source counters are readable.
+            run = result['counters'].get('run_hours', {}).get('raw')
+            loaded = result['counters'].get('loaded_hours', {}).get('raw')
+            if run is not None and loaded is not None and run > 0:
+                result['counters']['loaded_ratio'] = {
+                    'value': round(loaded / run * 100, 1), 'unit': '%',
+                    'note': 'Historical loaded ÷ running minutes',
+                }
+                if loaded <= run:
+                    unloaded = run - loaded
+                    result['counters']['unloaded_hours'] = {
+                        'value': f'{unloaded // 60:,}:{unloaded % 60:02d}',
+                        'unit': '', 'note': 'Derived hours:minutes',
+                    }
+        except Exception as exc:
+            result['error'] = f'{type(exc).__name__}: {exc}'
+        finally:
+            client.close()
+    return result
+
+
+def read_compressor():
+    """Return the background collector snapshot for the HTTP API."""
+
+    return COLLECTOR.snapshot()
+
+
+def register_library_payload():
+    """Return the complete local catalog without contacting the compressor."""
+
+    return {
+        'time': datetime.now().isoformat(timespec='seconds'),
+        'summary': catalog_summary(),
+        'documentation_gaps': DOCUMENTATION_GAPS,
+        'registers': [register.to_dict() for register in ALL_REGISTERS],
+    }
+
+
+def register_preview_payload(identifier):
+    """Read one catalog entry on demand using a read-only Modbus function."""
+
+    if not identifier:
+        return {'error': 'Missing register key'}
+    try:
+        definition = get_register(identifier)
+    except KeyError as exc:
+        return {'error': str(exc)}
+    if definition.function_code not in (3, 4):
+        return {'error': f'Function code is not validated for {definition.key}'}
+
+    output = {
+        'key': definition.key,
+        'documented_address': definition.address,
+        'wire_address': definition.wire_address,
+        'function_code': definition.function_code,
+        'count': definition.width,
+        'unit': definition.unit or '',
+        'raw': None,
+        'value': None,
+        'connected': False,
+    }
+    with read_lock:
+        client = ModbusTcpClient(
+            host=COMPRESSOR_IP,
+            port=MODBUS_PORT,
+            timeout=2,
+            retries=0,
+        )
+        try:
+            if not client.connect():
+                output['error'] = 'TCP connection failed'
+                return output
+            output['connected'] = True
+            if definition.function_code == 4:
+                response = client.read_input_registers(
+                    address=definition.wire_address,
+                    count=definition.width,
+                    device_id=DEVICE_ID,
+                )
+            else:
+                response = client.read_holding_registers(
+                    address=definition.wire_address,
+                    count=definition.width,
+                    device_id=DEVICE_ID,
+                )
+            if response.isError():
+                output['error'] = str(response)
+                return output
+            raw = list(response.registers)
+            output['raw'] = raw[0] if definition.width == 1 else raw
+            output['value'] = definition.decode(raw)
+            return output
+        except Exception as exc:
+            output['error'] = f'{type(exc).__name__}: {exc}'
+            return output
+        finally:
+            client.close()
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Serve dashboard HTML and the read-only JSON measurement endpoint."""
+
+    def do_GET(self):
+        try:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path == '/':
+                payload = HTML.encode('utf-8')
+                content_type = 'text/html; charset=utf-8'
+            elif path == '/registers':
+                payload = REGISTER_HTML.encode('utf-8')
+                content_type = 'text/html; charset=utf-8'
+            elif path == '/api/read':
+                payload = json.dumps(read_compressor()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/extended':
+                payload = json.dumps(read_extended()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/registers':
+                payload = json.dumps(register_library_payload()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/register-preview':
+                key = parse_qs(parsed.query).get('key', [''])[0]
+                payload = json.dumps(register_preview_payload(key)).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            else:
+                self.send_error(404, 'Not Found')
+                return
+
+            self.send_response(200)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(payload)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(payload)
+        except Exception as error:
+            print(f'[HTTP ERROR] {type(error).__name__}: {error}', flush=True)
+            try:
+                self.send_error(500, 'Internal Server Error')
+            except Exception:
+                pass
+
+    def do_POST(self):
+        try:
+            parsed = urlparse(self.path)
+            if parsed.path != '/api/logging':
+                self.send_error(404, 'Not Found')
+                return
+            length = int(self.headers.get('Content-Length', '0'))
+            body = json.loads(self.rfile.read(length) or b'{}')
+            enabled = body.get('enabled')
+            if not isinstance(enabled, bool):
+                self.send_error(400, 'enabled must be boolean')
+                return
+            COLLECTOR.set_recording_enabled(enabled)
+            payload = json.dumps(COLLECTOR.snapshot()).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(payload)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(payload)
+        except Exception as error:
+            print(f'[HTTP ERROR] {type(error).__name__}: {error}', flush=True)
+            try:
+                self.send_error(500, 'Internal Server Error')
+            except Exception:
+                pass
+
+
+if __name__ == '__main__':
+    print(f'SullairLink dashboard: http://{WEB_HOST}:{WEB_PORT}', flush=True)
+    print(f'Read-only Modbus TCP: {COMPRESSOR_IP}:{MODBUS_PORT} (device {DEVICE_ID})', flush=True)
+    print(f'SQLite history: {DATABASE.path}', flush=True)
+    print('Press Ctrl+C to stop.', flush=True)
+    COLLECTOR.start()
+    try:
+        ThreadingHTTPServer((WEB_HOST, WEB_PORT), Handler).serve_forever()
+    except KeyboardInterrupt:
+        print('\nStopped.')
+    finally:
+        COLLECTOR.stop()
