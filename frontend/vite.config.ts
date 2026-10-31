@@ -6,6 +6,8 @@ export default defineConfig({
   plugins: [vue()],
   build: {
     outDir: resolve(__dirname, '../src/sullairlink/web/dist'),
-    emptyOutDir: true,
+    // Keep prior hashed assets available while an already-running Python
+    // server finishes serving its startup-cached index.html.
+    emptyOutDir: false,
   },
 })
