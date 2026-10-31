@@ -1,7 +1,7 @@
 # SullairLink repository instructions
 
 The reusable HMI design guidance for this project is maintained in
-`.codex/skills/hmi-design-light/SKILL.md`.
+`.codex/skills/hmi-design-full/SKILL.md`.
 
 Use that skill for all dashboard, SCADA, operator-display, trend, alarm,
 register-detail, and industrial HMI work. Keep the interface read-only unless
