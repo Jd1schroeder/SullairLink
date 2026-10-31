@@ -559,6 +559,20 @@ class SullairDatabase:
             rows = connection.execute(query, (compressor_id,)).fetchall()
         return {str(row["register_key"]): int(row["sample_count"]) for row in rows}
 
+    def purge_history_before(self, *, compressor_id: int, before_utc: str) -> int:
+        """Delete recorded observations older than an explicit UTC cutoff."""
+
+        with self._connect() as connection:
+            connection.execute(
+                "DELETE FROM register_observations WHERE compressor_id=? AND captured_at_utc < ?",
+                (compressor_id, before_utc),
+            )
+            connection.execute(
+                "DELETE FROM poll_runs WHERE compressor_id=? AND finished_at_utc < ?",
+                (compressor_id, before_utc),
+            )
+            return int(connection.execute("SELECT changes()").fetchone()[0])
+
 
 __all__ = [
     "DEFAULT_DATABASE_PATH",

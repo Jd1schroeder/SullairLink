@@ -89,7 +89,12 @@ class PollingCollector:
         self.catalog_version: str | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self._snapshot_lock = threading.Lock()
+        self._snapshot_lock = threading.RLock()
+        self._runtime_settings = {
+            "fast_interval_seconds": float(self.config.fast_interval_seconds),
+            "counter_interval_seconds": float(self.config.counter_interval_seconds),
+            "timeout_seconds": float(self.config.timeout_seconds),
+        }
         self._snapshot: dict[str, Any] = {
             "connected": False,
             "time": utc_now(),
@@ -145,17 +150,42 @@ class PollingCollector:
             self._snapshot["collector"]["recording_enabled"] = enabled
         return enabled
 
+    def collection_settings(self) -> dict[str, float | bool]:
+        """Return safe runtime collection settings for the local dashboard."""
+
+        with self._snapshot_lock:
+            return {
+                **self._runtime_settings,
+                "recording_enabled": bool(self._snapshot["collector"]["recording_enabled"]),
+            }
+
+    def set_collection_settings(self, *, fast_interval_seconds: float | None = None,
+                                counter_interval_seconds: float | None = None,
+                                timeout_seconds: float | None = None) -> dict[str, float | bool]:
+        """Update bounded runtime settings without changing controller configuration."""
+
+        with self._snapshot_lock:
+            if fast_interval_seconds is not None:
+                self._runtime_settings["fast_interval_seconds"] = min(60.0, max(1.0, float(fast_interval_seconds)))
+            if counter_interval_seconds is not None:
+                self._runtime_settings["counter_interval_seconds"] = min(3600.0, max(10.0, float(counter_interval_seconds)))
+            if timeout_seconds is not None:
+                self._runtime_settings["timeout_seconds"] = min(10.0, max(0.5, float(timeout_seconds)))
+            self._snapshot["collector"].update(self._runtime_settings)
+        return self.collection_settings()
+
     def _run(self) -> None:
         next_fast = 0.0
         next_counters = 0.0
         while not self._stop_event.is_set():
             now = time.monotonic()
+            settings = self.collection_settings()
             if now >= next_fast:
                 self._collect_fast()
-                next_fast = time.monotonic() + self.config.fast_interval_seconds
+                next_fast = time.monotonic() + float(settings["fast_interval_seconds"])
             if now >= next_counters:
                 self._collect_counters()
-                next_counters = time.monotonic() + self.config.counter_interval_seconds
+                next_counters = time.monotonic() + float(settings["counter_interval_seconds"])
             wait_seconds = max(0.05, min(next_fast, next_counters) - time.monotonic())
             self._stop_event.wait(wait_seconds)
 
@@ -163,7 +193,7 @@ class PollingCollector:
         return self.client_factory(
             host=self.config.host,
             port=self.config.port,
-            timeout=self.config.timeout_seconds,
+            timeout=float(self.collection_settings()["timeout_seconds"]),
             retries=0,
         )
 

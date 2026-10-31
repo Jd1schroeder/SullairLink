@@ -5,7 +5,7 @@ Open: http://127.0.0.1:8765
 Requires: pymodbus 3.16.1
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
@@ -728,6 +728,43 @@ def diagnostics_payload():
     }
 
 
+def settings_payload():
+    """Return editable runtime settings and read-only connection/database facts."""
+
+    database_path = Path(DATABASE.path)
+    return {
+        'collection': COLLECTOR.collection_settings(),
+        'connection': {
+            'host': COMPRESSOR_IP,
+            'port': MODBUS_PORT,
+            'device_id': DEVICE_ID,
+            'mode': 'read-only Modbus TCP',
+        },
+        'database': {
+            'path': str(database_path),
+            'size_bytes': database_path.stat().st_size if database_path.exists() else 0,
+            'tables': DATABASE.table_counts(),
+        },
+        'retention_days': 365,
+        'limits': {
+            'fast_interval_seconds': {'min': 1, 'max': 60},
+            'counter_interval_seconds': {'min': 10, 'max': 3600},
+            'timeout_seconds': {'min': 0.5, 'max': 10},
+        },
+    }
+
+
+def purge_history_payload(retention_days: int) -> dict:
+    """Purge old local history only; never writes to the compressor."""
+
+    if COLLECTOR.compressor_id is None:
+        return {'deleted': 0, 'error': 'Collector has not initialized a compressor record'}
+    days = max(1, min(int(retention_days), 3650))
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    deleted = DATABASE.purge_history_before(compressor_id=COLLECTOR.compressor_id, before_utc=cutoff)
+    return {'deleted': deleted, 'retention_days': days, 'cutoff_utc': cutoff}
+
+
 class Handler(BaseHTTPRequestHandler):
     """Serve dashboard HTML and the read-only JSON measurement endpoint."""
 
@@ -767,6 +804,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/diagnostics':
                 payload = json.dumps(diagnostics_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
+            elif path == '/api/settings':
+                payload = json.dumps(settings_payload()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
             else:
                 self.send_error(404, 'Not Found')
                 return
@@ -787,17 +827,33 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             parsed = urlparse(self.path)
-            if parsed.path != '/api/logging':
-                self.send_error(404, 'Not Found')
-                return
             length = int(self.headers.get('Content-Length', '0'))
             body = json.loads(self.rfile.read(length) or b'{}')
-            enabled = body.get('enabled')
-            if not isinstance(enabled, bool):
-                self.send_error(400, 'enabled must be boolean')
+            if parsed.path == '/api/logging':
+                enabled = body.get('enabled')
+                if not isinstance(enabled, bool):
+                    self.send_error(400, 'enabled must be boolean')
+                    return
+                COLLECTOR.set_recording_enabled(enabled)
+                payload = json.dumps(COLLECTOR.snapshot()).encode('utf-8')
+            elif parsed.path == '/api/settings':
+                settings = body.get('collection') or {}
+                COLLECTOR.set_collection_settings(
+                    fast_interval_seconds=settings.get('fast_interval_seconds'),
+                    counter_interval_seconds=settings.get('counter_interval_seconds'),
+                    timeout_seconds=settings.get('timeout_seconds'),
+                )
+                if isinstance(settings.get('recording_enabled'), bool):
+                    COLLECTOR.set_recording_enabled(settings['recording_enabled'])
+                payload = json.dumps(settings_payload()).encode('utf-8')
+            elif parsed.path == '/api/database-maintenance':
+                if body.get('action') != 'purge':
+                    self.send_error(400, 'Unsupported database action')
+                    return
+                payload = json.dumps(purge_history_payload(body.get('retention_days', 365))).encode('utf-8')
+            else:
+                self.send_error(404, 'Not Found')
                 return
-            COLLECTOR.set_recording_enabled(enabled)
-            payload = json.dumps(COLLECTOR.snapshot()).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(payload)))
