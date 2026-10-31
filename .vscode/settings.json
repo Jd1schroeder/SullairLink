@@ -1,0 +1,7 @@
+{
+  "explorer.decorations.colors": true,
+  "explorer.decorations.badges": true,
+  "scm.diffDecorations": "all",
+  "git.decorations.enabled": true,
+  "git.openRepositoryInParentFolders": "always"
+}
