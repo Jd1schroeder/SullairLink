@@ -704,6 +704,14 @@ def history_payload(register_key=None):
     }
 
 
+def history_available_payload():
+    """Return only registers that have numeric samples available for charts."""
+
+    if COLLECTOR.compressor_id is None:
+        return {'registers': {}}
+    return {'registers': DATABASE.history_counts(compressor_id=COLLECTOR.compressor_id)}
+
+
 def diagnostics_payload():
     """Return collector, database, catalog, and connection diagnostics."""
 
@@ -752,6 +760,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/history':
                 key = parse_qs(parsed.query).get('key', [''])[0] or None
                 payload = json.dumps(history_payload(key)).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/history-available':
+                payload = json.dumps(history_available_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/diagnostics':
                 payload = json.dumps(diagnostics_payload()).encode('utf-8')

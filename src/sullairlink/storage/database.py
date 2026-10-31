@@ -545,6 +545,20 @@ class SullairDatabase:
             rows = connection.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
+    def history_counts(self, *, compressor_id: int) -> dict[str, int]:
+        """Return numeric observation counts by register for trend selection."""
+
+        query = """
+            SELECT d.register_key, COUNT(*) AS sample_count
+            FROM register_observations o
+            JOIN register_definitions d ON d.id=o.register_definition_id
+            WHERE o.compressor_id=? AND o.decoded_numeric IS NOT NULL
+            GROUP BY d.register_key
+        """
+        with self._connect() as connection:
+            rows = connection.execute(query, (compressor_id,)).fetchall()
+        return {str(row["register_key"]): int(row["sample_count"]) for row in rows}
+
 
 __all__ = [
     "DEFAULT_DATABASE_PATH",
