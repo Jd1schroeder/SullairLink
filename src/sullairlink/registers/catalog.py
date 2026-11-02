@@ -28,6 +28,32 @@ READ_HOLDING_REGISTERS = 3
 FAULT_CODE_MIN = 256
 FAULT_CODE_MAX = 4096
 
+
+@dataclass(frozen=True, slots=True)
+class RegisterValueLabel:
+    """Documented text for one raw register value."""
+
+    register_key: str
+    raw_value: int
+    label: str
+    description: str = ""
+    model_scope: str = ""
+    source_document: str = SPECIFICATION
+    source_page: str = ""
+    verified: bool = False
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "register_key": self.register_key,
+            "raw_value": self.raw_value,
+            "label": self.label,
+            "description": self.description,
+            "model_scope": self.model_scope,
+            "source_document": self.source_document,
+            "source_page": self.source_page,
+            "verified": self.verified,
+        }
+
 # The supplied revision lists these sections in its table of contents, but
 # does not include their register rows in the body. Keep them explicit rather
 # than guessing addresses.
@@ -357,6 +383,35 @@ STATE_CODES = {
 }
 
 
+VALUE_LABELS = tuple(
+    [
+        RegisterValueLabel(
+            "mode", raw, label, "STS operating mode", "STS controller", verified=True
+        )
+        for raw, label in MODE_CODES.items()
+    ]
+    + [
+        RegisterValueLabel(
+            "state", raw, label, "STS compressor operating state", "STS controller", verified=True
+        )
+        for raw, label in STATE_CODES.items()
+    ]
+    + [
+        RegisterValueLabel(
+            "ws_state",
+            raw,
+            label.upper().replace("-", ""),
+            "WS Controller compressor operating state",
+            "WS Controller",
+            source_document="Modbus Specification for WS Controller.pdf",
+            source_page="Compressor Operating State",
+            verified=True,
+        )
+        for raw, label in STATE_CODES.items()
+    ]
+)
+
+
 _CATALOG: list[RegisterDefinition] = []
 
 
@@ -384,6 +439,7 @@ _CATALOG.extend(
 # layouts. All entries are read-only input registers.
 _CATALOG.extend(
     [
+        _input("ws_state", "STATE", 30007, "WS Controller compressor operating state", "ws_machine_state", category="ws_machine_status", decoder="state_code", status="documented_ws", notes="Documented WS Controller STATE register. Labels are sourced from the Compressor Operating State table."),
         _input("ws_vfd_power", "VFD_Y_POUT", 30026, "WS VSD output power", "ws_vfd_power", category="ws_vfd_measurements", unit="kW", scale=0.1, status="documented_ws"),
         _input("ws_vfd_actual_percentage", "VFD_ACTUAL_PCT", 30029, "WS VSD actual delivery percentage", "ws_vfd_actual_percentage", category="ws_vfd_measurements", unit="%", scale=0.01, status="documented_ws"),
         _input("ws_vfd_actual_frequency", "VFD_ACTUAL_FREQ", 30030, "WS VSD actual frequency", "ws_vfd_actual_frequency", category="ws_vfd_measurements", unit="Hz", scale=0.01, status="documented_ws"),
@@ -1006,9 +1062,11 @@ __all__ = [
     "READ_HOLDING_REGISTERS",
     "READ_INPUT_REGISTERS",
     "RegisterDefinition",
+    "RegisterValueLabel",
     "SPECIFICATION",
     "SPECIFICATION_URL",
     "STATE_CODES",
+    "VALUE_LABELS",
     "catalog_json",
     "catalog_markdown",
     "catalog_summary",

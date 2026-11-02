@@ -54,6 +54,9 @@ class RegisterLibraryTests(unittest.TestCase):
         self.assertIn("documented_not_implemented", summary["implementation_status"])
 
     def test_ws_controller_vfd_and_identity_metadata(self):
+        state = get_register("ws_state")
+        self.assertEqual(state.address, 30007)
+        self.assertEqual(state.decode([5])["label"], "Auto-enabled")
         current = get_register("ws_vfd_motor_current")
         self.assertEqual(current.address, 30032)
         self.assertEqual(current.wire_address, 30031)

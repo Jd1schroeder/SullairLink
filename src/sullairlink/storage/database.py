@@ -22,11 +22,12 @@ from sullairlink.registers.catalog import (
     SPECIFICATION,
     SPECIFICATION_URL,
     RegisterDefinition,
+    VALUE_LABELS,
 )
 
 
 DEFAULT_DATABASE_PATH = Path("data") / "sullairlink.sqlite3"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def utc_now() -> str:
@@ -129,6 +130,26 @@ CREATE TABLE IF NOT EXISTS register_definitions (
 
 CREATE INDEX IF NOT EXISTS idx_register_definitions_address
     ON register_definitions(catalog_version_id, documented_address);
+
+CREATE TABLE IF NOT EXISTS register_value_labels (
+    id INTEGER PRIMARY KEY,
+    catalog_version_id INTEGER NOT NULL,
+    register_definition_id INTEGER NOT NULL,
+    register_key TEXT NOT NULL,
+    raw_value INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    model_scope TEXT NOT NULL DEFAULT '',
+    source_document TEXT NOT NULL,
+    source_page TEXT NOT NULL DEFAULT '',
+    verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
+    FOREIGN KEY (catalog_version_id) REFERENCES catalog_versions(id),
+    FOREIGN KEY (register_definition_id) REFERENCES register_definitions(id),
+    UNIQUE(catalog_version_id, register_key, raw_value)
+);
+
+CREATE INDEX IF NOT EXISTS idx_register_value_labels_lookup
+    ON register_value_labels(catalog_version_id, register_key, raw_value);
 
 CREATE TABLE IF NOT EXISTS poll_runs (
     id INTEGER PRIMARY KEY,
@@ -393,6 +414,47 @@ class SullairDatabase:
                         data["notes"],
                     ),
                 )
+
+            for value_label in VALUE_LABELS:
+                definition_row = connection.execute(
+                    """
+                    SELECT id FROM register_definitions
+                    WHERE catalog_version_id=? AND register_key=?
+                    """,
+                    (catalog_id, value_label.register_key),
+                ).fetchone()
+                if definition_row is None:
+                    continue
+                label = value_label.to_dict()
+                connection.execute(
+                    """
+                    INSERT INTO register_value_labels (
+                        catalog_version_id, register_definition_id, register_key,
+                        raw_value, label, description, model_scope,
+                        source_document, source_page, verified
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(catalog_version_id, register_key, raw_value) DO UPDATE SET
+                        register_definition_id=excluded.register_definition_id,
+                        label=excluded.label,
+                        description=excluded.description,
+                        model_scope=excluded.model_scope,
+                        source_document=excluded.source_document,
+                        source_page=excluded.source_page,
+                        verified=excluded.verified
+                    """,
+                    (
+                        catalog_id,
+                        int(definition_row["id"]),
+                        label["register_key"],
+                        label["raw_value"],
+                        label["label"],
+                        label["description"],
+                        label["model_scope"],
+                        label["source_document"],
+                        label["source_page"],
+                        int(bool(label["verified"])),
+                    ),
+                )
             connection.commit()
         return version_key
 
@@ -509,6 +571,7 @@ class SullairDatabase:
             "compressors",
             "catalog_versions",
             "register_definitions",
+            "register_value_labels",
             "poll_runs",
             "register_observations",
             "alarm_events",
@@ -558,6 +621,38 @@ class SullairDatabase:
         with self._connect() as connection:
             rows = connection.execute(query, (compressor_id,)).fetchall()
         return {str(row["register_key"]): int(row["sample_count"]) for row in rows}
+
+    def lookup_value_label(self, *, register_key: str, raw_value: int) -> dict[str, Any] | None:
+        """Return the current catalog label for a raw enum/state value."""
+
+        query = """
+            SELECT l.register_key, l.raw_value, l.label, l.description,
+                   l.model_scope, l.source_document, l.source_page, l.verified
+            FROM register_value_labels l
+            JOIN catalog_versions v ON v.id=l.catalog_version_id
+            WHERE l.register_key=? AND l.raw_value=?
+            ORDER BY v.id DESC
+            LIMIT 1
+        """
+        with self._connect() as connection:
+            row = connection.execute(query, (register_key, int(raw_value))).fetchone()
+        return dict(row) if row is not None else None
+
+    def value_labels_for_register(self, *, register_key: str) -> list[dict[str, Any]]:
+        """Return all current catalog labels for a register."""
+
+        query = """
+            SELECT l.register_key, l.raw_value, l.label, l.description,
+                   l.model_scope, l.source_document, l.source_page, l.verified
+            FROM register_value_labels l
+            JOIN catalog_versions v ON v.id=l.catalog_version_id
+            WHERE l.register_key=?
+              AND v.id=(SELECT MAX(id) FROM catalog_versions)
+            ORDER BY l.raw_value
+        """
+        with self._connect() as connection:
+            rows = connection.execute(query, (register_key,)).fetchall()
+        return [dict(row) for row in rows]
 
     def purge_history_before(self, *, compressor_id: int, before_utc: str) -> int:
         """Delete recorded observations older than an explicit UTC cutoff."""

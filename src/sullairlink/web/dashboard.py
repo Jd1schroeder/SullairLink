@@ -613,17 +613,41 @@ def _legacy_read_compressor():
 def read_compressor():
     """Return the background collector snapshot for the HTTP API."""
 
-    return COLLECTOR.snapshot()
+    snapshot = COLLECTOR.snapshot()
+    for register_key in ('mode', 'state', 'ws_state'):
+        item = snapshot.get('values', {}).get(register_key)
+        if not item or item.get('raw') is None:
+            continue
+        label = DATABASE.lookup_value_label(
+            register_key=register_key,
+            raw_value=int(item['raw']),
+        )
+        if label:
+            decoded = dict(item.get('decoded') or {})
+            decoded['label'] = label['label']
+            decoded['label_source'] = label['source_document']
+            decoded['label_verified'] = bool(label['verified'])
+            item['decoded'] = decoded
+    return snapshot
 
 
 def register_library_payload():
     """Return the complete local catalog without contacting the compressor."""
 
+    registers = []
+    for register in ALL_REGISTERS:
+        payload = register.to_dict()
+        payload['value_labels'] = (
+            DATABASE.value_labels_for_register(register_key=register.key)
+            if register.decoder in ('mode_code', 'state_code')
+            else []
+        )
+        registers.append(payload)
     return {
         'time': datetime.now().isoformat(timespec='seconds'),
         'summary': catalog_summary(),
         'documentation_gaps': DOCUMENTATION_GAPS,
-        'registers': [register.to_dict() for register in ALL_REGISTERS],
+        'registers': registers,
     }
 
 
@@ -680,6 +704,13 @@ def register_preview_payload(identifier):
             raw = list(response.registers)
             output['raw'] = raw[0] if definition.width == 1 else raw
             output['value'] = definition.decode(raw)
+            label = DATABASE.lookup_value_label(
+                register_key=definition.key,
+                raw_value=int(raw[0]),
+            ) if definition.width == 1 else None
+            if label and isinstance(output['value'], dict):
+                output['value']['label'] = label['label']
+                output['value']['label_source'] = label['source_document']
             return output
         except Exception as exc:
             output['error'] = f'{type(exc).__name__}: {exc}'

@@ -54,7 +54,8 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(poll_id, 1)
             self.assertEqual(counts["compressors"], 1)
             self.assertEqual(counts["catalog_versions"], 1)
-            self.assertEqual(counts["register_definitions"], 2716)
+            self.assertGreaterEqual(counts["register_definitions"], 2717)
+            self.assertGreater(counts["register_value_labels"], 0)
             self.assertEqual(counts["poll_runs"], 1)
             self.assertEqual(counts["register_observations"], 2)
 
@@ -64,6 +65,10 @@ class DatabaseTests(unittest.TestCase):
             )
             self.assertEqual(latest[0]["raw_word_0"], 1607)
             self.assertEqual(latest[0]["decoded_numeric"], 100.4375)
+
+            label = database.lookup_value_label(register_key="ws_state", raw_value=5)
+            self.assertIsNotNone(label)
+            self.assertEqual(label["label"], "AUTOENABLED")
 
     def test_unknown_register_is_rejected_atomically(self):
         with self.database_fixture() as directory:

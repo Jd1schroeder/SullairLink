@@ -39,6 +39,7 @@ LIVE_FIELDS = [
     ("vfd_status_53097", "vfd_status_53097"),
     ("vfd_status_53098", "vfd_status_53098"),
     ("vfd_status_53103", "vfd_status_53103"),
+    ("ws_state", "ws_state"),
     ("ws_vfd_power", "ws_vfd_power"),
     ("ws_vfd_actual_percentage", "ws_vfd_actual_percentage"),
     ("ws_vfd_actual_frequency", "ws_vfd_actual_frequency"),

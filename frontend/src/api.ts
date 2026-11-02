@@ -24,6 +24,7 @@ export type RegisterDefinition = {
   access?: string
   implementation_status?: string
   notes?: string
+  value_labels?: Array<{ raw_value: number; label: string; description?: string; model_scope?: string; source_document?: string; source_page?: string; verified?: boolean }>
 }
 
 export type Catalog = { registers: RegisterDefinition[]; summary?: Record<string, unknown> }
