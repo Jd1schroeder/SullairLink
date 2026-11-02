@@ -197,6 +197,64 @@ def read_extended():
             client.close()
     return output
 
+
+def read_vfd_scan():
+    """Read the undocumented VSD status range through this dashboard process."""
+
+    start, end = 53001, 53258
+    output = {
+        'connected': False,
+        'time': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+        'start': start,
+        'end': end,
+        'values': [],
+    }
+    with read_lock:
+        client = ModbusTcpClient(host=COMPRESSOR_IP, port=MODBUS_PORT, timeout=2, retries=0)
+        try:
+            if not client.connect():
+                output['error'] = 'TCP connection failed'
+                return output
+            output['connected'] = True
+            for documented_address in range(start, end + 1):
+                item = {'documented_address': documented_address, 'wire_address': documented_address - 1, 'raw': None}
+                try:
+                    response = client.read_input_registers(
+                        address=documented_address - 1, count=1, device_id=DEVICE_ID)
+                    if response.isError():
+                        item['error'] = str(response)
+                    else:
+                        item['raw'] = int(response.registers[0])
+                except Exception as exc:
+                    item['error'] = f'{type(exc).__name__}: {exc}'
+                output['values'].append(item)
+        except Exception as exc:
+            output['error'] = f'{type(exc).__name__}: {exc}'
+        finally:
+            client.close()
+    output['rpm_candidates'] = [
+        item for item in output['values']
+        if isinstance(item.get('raw'), int) and 2000 <= item['raw'] <= 2600
+    ]
+    output['temperature_candidates'] = [
+        {
+            **item,
+            'possible_fahrenheit': (
+                round(item['raw'] / 10, 1) if 1350 <= item['raw'] <= 1450
+                else round(item['raw'] / 16, 1) if 2200 <= item['raw'] <= 2260
+                else float(item['raw']) if 135 <= item['raw'] <= 145
+                else None
+            ),
+        }
+        for item in output['values']
+        if isinstance(item.get('raw'), int) and (
+            1350 <= item['raw'] <= 1450 or
+            2200 <= item['raw'] <= 2260 or
+            135 <= item['raw'] <= 145
+        )
+    ]
+    return output
+
 HTML = r'''<!doctype html>
 <html lang="en">
 <head>
@@ -817,6 +875,9 @@ class Handler(BaseHTTPRequestHandler):
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/extended':
                 payload = json.dumps(read_extended()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/vfd-scan':
+                payload = json.dumps(read_vfd_scan()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/registers':
                 payload = json.dumps(register_library_payload()).encode('utf-8')

@@ -1,25 +1,49 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import type { Snapshot } from '../api'
 
 const props = defineProps<{ snapshot: Snapshot }>()
+const scanLoading = ref(false)
+const scanError = ref('')
+const scanResult = ref<{ connected?: boolean; start?: number; end?: number; rpm_candidates?: Array<{ documented_address: number; raw: number }>; temperature_candidates?: Array<{ documented_address: number; raw: number; possible_fahrenheit?: number | null }>; error?: string } | null>(null)
 
 const metrics = [
-  ['Motor speed', null, 'Not mapped'],
+  ['Motor speed', 'vfd_motor_speed', 'STS register 53089'],
   ['Motor current', 'vfd_current', 'STS register 53099'],
-  ['Frequency', null, 'Not mapped'],
+  ['Frequency', 'vfd_frequency', 'STS register 53103'],
   ['Motor temperature protection', 'vfd_temperature_protection', 'STS register 53100'],
-  ['Drive temperature', null, 'Not mapped'],
+  ['Drive temperature', 'vfd_drive_temperature', 'Provisional STS register 53105 · 1/16°F'],
   ['DC-link voltage', 'vfd_dc_link_voltage', 'STS register 53092'],
 ] as const
 
 function display(key: string | null) {
   if (!key) return 'Not mapped'
   const item = props.snapshot.values?.[key]
+  if (key === 'vfd_frequency') {
+    const speed = Number(props.snapshot.values?.vfd_motor_speed?.value)
+    const current = Number(props.snapshot.values?.vfd_current?.value)
+    if (speed === 0 && current === 0) return '0.0 Hz'
+  }
   if (!item || item.value === undefined || item.value === null) return '—'
   if (typeof item.value === 'number' && Number.isFinite(item.value)) {
     return `${item.value.toFixed(1)}${item.unit ? ` ${item.unit}` : ''}`
   }
   return `${item.value}${item.unit ? ` ${item.unit}` : ''}`
+}
+
+async function scanVsdRange() {
+  scanLoading.value = true
+  scanError.value = ''
+  try {
+    const response = await fetch('/api/vfd-scan', { cache: 'no-store' })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    scanResult.value = await response.json()
+    if (scanResult.value?.error) scanError.value = scanResult.value.error
+  } catch (error) {
+    scanError.value = String(error)
+  } finally {
+    scanLoading.value = false
+  }
 }
 </script>
 
@@ -27,7 +51,7 @@ function display(key: string | null) {
 <section class="vsd-status" aria-labelledby="vsd-status-heading">
   <div class="section-head">
     <div>
-      <div class="eyebrow">Documented WS Controller values</div>
+      <div class="eyebrow">Installed STS controller values</div>
       <h2 id="vsd-status-heading">Main motor VSD status</h2>
     </div>
     <span class="muted">Read-only diagnostic view</span>
@@ -39,6 +63,18 @@ function display(key: string | null) {
       <div class="metric-meta">{{ metric[2] }}<span v-if="metric[1]"> · live snapshot</span></div>
     </div>
   </div>
-  <div class="vsd-note muted">Validated values use the installed controller’s STS status block. Speed, frequency, and drive temperature remain intentionally unmapped until confirmed against a simultaneous HMI capture.</div>
+  <div class="vsd-actions">
+    <button @click="scanVsdRange" :disabled="scanLoading">{{ scanLoading ? 'Scanning VSD registers…' : 'Scan VSD status registers' }}</button>
+    <span class="muted">Read-only scan through the dashboard connection; it may take several seconds.</span>
+  </div>
+  <div v-if="scanError" class="notice">{{ scanError }}</div>
+  <div v-if="scanResult?.connected" class="vsd-scan-result">
+    <strong>Scan {{ scanResult.start }}–{{ scanResult.end }} completed</strong>
+    <span v-if="scanResult.rpm_candidates?.length">Potential RPM-range raw values: {{ scanResult.rpm_candidates.map(item => `${item.documented_address}=${item.raw}`).join(', ') }}</span>
+    <span v-else>No raw values in the 2000–2600 RPM candidate range.</span>
+    <span v-if="scanResult.temperature_candidates?.length">Potential 139.8°F encodings: {{ scanResult.temperature_candidates.map(item => `${item.documented_address}=${item.raw} → ${item.possible_fahrenheit}°F`).join(', ') }}</span>
+    <span v-else>No raw values matched the likely 139.8°F encodings.</span>
+  </div>
+  <div class="vsd-note muted">Motor speed, current, frequency, temperature protection, and DC-link voltage are confirmed HMI mappings. Drive temperature uses provisional STS register 53105; adjacent 53106 returned the same scan value.</div>
 </section>
 </template>

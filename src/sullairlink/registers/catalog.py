@@ -552,13 +552,15 @@ for key, tag, address, description, metric, unit, scale in [
 # Interpretations are provisional and based on correlation with the HMI.
 for key, tag, address, description, metric, unit, scale, notes in [
     ("vfd_dc_link_voltage", "VFD_STATUS_53092", 53092, "VSD DC-link voltage", "vfd_dc_link_voltage", "V", 1.0, "Undocumented VSD status register; raw values around 653-663 matched the HMI DC-link voltage range. Validate against a simultaneous HMI capture."),
+    ("vfd_motor_speed", "VFD_STATUS_53089", 53089, "VSD main motor speed", "vfd_motor_speed", "rpm", 1.0, "Confirmed against the HMI motor-speed display by the operator; retain raw values for ongoing validation."),
+    ("vfd_drive_temperature", "VFD_STATUS_53105", 53105, "VSD drive temperature", "vfd_drive_temperature", "degF", 1 / 16, "Provisional live-scan mapping. Raw register 53105 decoded at 138.4°F during the scan, close to the operator HMI reading of 139.8°F; adjacent 53106 returned the same raw value."),
     ("vfd_power", "VFD_STATUS_53096", 53096, "VSD power", "vfd_power", "kW", 1.0, "Undocumented VSD status register; raw values around 25-26 tracked the HMI power display. Validate exact rounding and source semantics."),
     ("vfd_status_53097", "VFD_STATUS_53097", 53097, "Undocumented VSD status value 53097", "vfd_status_53097", None, 1.0, "Raw value retained for correlation; meaning is not yet identified."),
     ("vfd_status_53098", "VFD_STATUS_53098", 53098, "Undocumented VSD status value 53098", "vfd_status_53098", None, 1.0, "Raw value retained for correlation; meaning is not yet identified."),
     ("vfd_motor_current", "VFD_MOTOR_CURRENT", 53099, "VSD main motor current", "vfd_motor_current", "A", 0.1, "Undocumented VSD status register. Raw values 831-834 decode to 83.1-83.4 A and match the HMI reading of 83.3 A. Provisional until confirmed against a simultaneous capture."),
     ("vfd_motor_temperature_protection", "VFD_STATUS_53100", 53100, "VSD motor temperature protection percentage", "vfd_motor_temperature_protection", "%", 0.1, "Undocumented VSD status register; raw value 780 correlated with the HMI 78.5% display. Provisional."),
     ("vfd_pressure", "VFD_STATUS_53102", 53102, "VSD status pressure", "vfd_pressure", "PSIG", 1 / 16, "Undocumented VSD status register; raw values around 1600 decode near 100 PSIG. Provisional duplicate/status value."),
-    ("vfd_status_53103", "VFD_STATUS_53103", 53103, "Undocumented VSD status value 53103", "vfd_status_53103", None, 1.0, "Raw value retained for correlation; meaning and scaling are not yet identified."),
+    ("vfd_frequency", "VFD_STATUS_53103", 53103, "VSD output frequency", "vfd_frequency", "Hz", 0.01, "Confirmed against the HMI frequency display by the operator; raw values around 8093 decode to approximately 81.0 Hz."),
 ]:
     _CATALOG.append(
         _input(
