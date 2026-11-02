@@ -11,6 +11,11 @@ python -m sullairlink
 
 Then open <http://127.0.0.1:8765>.
 
+On Windows, double-click `start_dashboard.bat` in the repository root. It
+starts the dashboard with the project virtual environment and opens the local
+dashboard in your default browser. Close the SullairLink console window to
+stop the server.
+
 The dashboard frontend is built with Vue 3, TypeScript, and Vite. The generated
 frontend is included under `src/sullairlink/web/dist/`, so the Python server can
 run without Node after checkout. Rebuild it after frontend changes with:
