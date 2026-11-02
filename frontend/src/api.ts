@@ -1,8 +1,8 @@
 export type Snapshot = {
   connected?: boolean
   time?: string
-  values?: Record<string, { value?: unknown; raw?: unknown; unit?: string }>
-  counters?: Record<string, { formatted?: string; value?: unknown }>
+  values?: Record<string, { value?: unknown; raw?: unknown; unit?: string; decoded?: { label?: string } }>
+  counters?: Record<string, { formatted?: string; value?: unknown; raw?: unknown }>
   collector?: { running?: boolean; recording_enabled?: boolean }
   error?: string | null
 }

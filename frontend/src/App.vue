@@ -66,8 +66,25 @@ const liveMetrics: Array<[string, string]> = [['Package pressure', 'discharge'],
 const operationCounters: Array<[string, string]> = [['Machine powered', 'machine_hours'], ['Compressor enabled', 'enabled_hours'], ['Motor running', 'run_hours'], ['Compressor loaded', 'loaded_hours']]
 
 function setView(next: View) { view.value = next; location.hash = next; if (next === 'trends' && !history.value.length) loadHistory() }
-function value(key: string, fallback = '—') { return snapshot.value.values?.[key]?.value ?? fallback }
-function counter(key: string) { return snapshot.value.counters?.[key]?.formatted ?? '—' }
+function formatNumber(raw: unknown) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return raw ?? '—'
+  return raw.toFixed(1)
+}
+function value(key: string, fallback = '—') {
+  const item = snapshot.value.values?.[key]
+  if (!item) return fallback
+  if (key === 'state' || key === 'mode') return item.decoded?.label ?? item.value ?? fallback
+  const formatted = formatNumber(item.value)
+  return item.unit ? `${formatted} ${item.unit}` : formatted
+}
+function counter(key: string) {
+  const item = snapshot.value.counters?.[key]
+  if (!item) return '—'
+  if (typeof item.raw === 'number' && Number.isFinite(item.raw)) {
+    return item.raw >= 60 ? `${(item.raw / 60).toFixed(1)} h` : `${item.raw} min`
+  }
+  return item.formatted ?? item.value ?? '—'
+}
 function escapeHtml(value: unknown) { return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)) }
 async function refresh() {
   loading.value = true; dataError.value = ''
