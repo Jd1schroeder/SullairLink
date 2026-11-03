@@ -58,6 +58,7 @@ class DatabaseTests(unittest.TestCase):
             self.assertGreater(counts["register_value_labels"], 0)
             self.assertEqual(counts["poll_runs"], 1)
             self.assertEqual(counts["register_observations"], 2)
+            self.assertEqual(counts["telemetry_outbox"], 0)
 
             latest = database.latest_observations(
                 compressor_id=compressor_id,
@@ -69,6 +70,47 @@ class DatabaseTests(unittest.TestCase):
             label = database.lookup_value_label(register_key="ws_state", raw_value=5)
             self.assertIsNotNone(label)
             self.assertEqual(label["label"], "AUTOENABLED")
+
+    def test_export_outbox_tracks_delivery_lifecycle(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            compressor_id = database.ensure_compressor()
+
+            outbox_id = database.enqueue_export(
+                event_id="test-event-1",
+                compressor_id=compressor_id,
+                payload={"register_key": "vfd_current", "value": 98.5},
+                captured_at_utc="2026-11-02T20:42:01.120Z",
+            )
+            self.assertEqual(outbox_id, 1)
+            self.assertEqual(database.enqueue_export(
+                event_id="test-event-1",
+                compressor_id=compressor_id,
+                payload={"duplicate": True},
+                captured_at_utc="2026-11-02T20:42:01.120Z",
+            ), outbox_id)
+
+            database.update_export_delivery(
+                event_id="test-event-1",
+                status="acknowledged",
+                sent_at_utc="2026-11-02T20:42:03.410Z",
+                acknowledged_at_utc="2026-11-02T20:42:03.590Z",
+                remote_record_id="remote-42",
+            )
+            with database._connect() as connection:
+                row = connection.execute(
+                    "SELECT status, captured_at_utc, sent_at_utc, acknowledged_at_utc, attempt_count, remote_record_id FROM telemetry_outbox WHERE event_id=?",
+                    ("test-event-1",),
+                ).fetchone()
+            self.assertEqual(dict(row), {
+                "status": "acknowledged",
+                "captured_at_utc": "2026-11-02T20:42:01.120Z",
+                "sent_at_utc": "2026-11-02T20:42:03.410Z",
+                "acknowledged_at_utc": "2026-11-02T20:42:03.590Z",
+                "attempt_count": 1,
+                "remote_record_id": "remote-42",
+            })
 
     def test_unknown_register_is_rejected_atomically(self):
         with self.database_fixture() as directory:

@@ -549,7 +549,8 @@ for key, tag, address, description, metric, unit, scale in [
 
 
 # Undocumented VSD status block discovered by the read-only register scan.
-# Interpretations are provisional and based on correlation with the HMI.
+# These mappings are confirmed against both compressor HMIs; unconfirmed values
+# in this scan block remain explicitly marked provisional below.
 for key, tag, address, description, metric, unit, scale, notes in [
     ("vfd_dc_link_voltage", "VFD_STATUS_53092", 53092, "VSD DC-link voltage", "vfd_dc_link_voltage", "V", 1.0, "Undocumented VSD status register; raw values around 653-663 matched the HMI DC-link voltage range. Validate against a simultaneous HMI capture."),
     ("vfd_motor_speed", "VFD_STATUS_53089", 53089, "VSD main motor speed", "vfd_motor_speed", "rpm", 1.0, "Confirmed against the HMI motor-speed display by the operator; retain raw values for ongoing validation."),
@@ -572,7 +573,7 @@ for key, tag, address, description, metric, unit, scale, notes in [
             category="undocumented_vfd_status",
             unit=unit,
             scale=scale,
-            status="provisional_scan",
+            status="confirmed_hmi" if key in {"vfd_dc_link_voltage", "vfd_motor_speed", "vfd_drive_temperature", "vfd_motor_current", "vfd_motor_temperature_protection", "vfd_frequency"} else "provisional_scan",
             notes=notes,
         )
     )

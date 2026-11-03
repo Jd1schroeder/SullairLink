@@ -843,6 +843,12 @@ def settings_payload():
     }
 
 
+def operator_labels_payload() -> dict[str, dict[str, str]]:
+    """Return shared operator terminology stored in SQLite."""
+
+    return {'labels': DATABASE.operator_labels()}
+
+
 def purge_history_payload(retention_days: int) -> dict:
     """Purge old local history only; never writes to the compressor."""
 
@@ -899,6 +905,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/settings':
                 payload = json.dumps(settings_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
+            elif path == '/api/operator-labels':
+                payload = json.dumps(operator_labels_payload()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
             else:
                 self.send_error(404, 'Not Found')
                 return
@@ -938,6 +947,12 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(settings.get('recording_enabled'), bool):
                     COLLECTOR.set_recording_enabled(settings['recording_enabled'])
                 payload = json.dumps(settings_payload()).encode('utf-8')
+            elif parsed.path == '/api/operator-labels':
+                labels = body.get('labels')
+                if not isinstance(labels, dict):
+                    self.send_error(400, 'labels must be an object')
+                    return
+                payload = json.dumps({'labels': DATABASE.save_operator_labels(labels)}).encode('utf-8')
             elif parsed.path == '/api/database-maintenance':
                 if body.get('action') != 'purge':
                     self.send_error(400, 'Unsupported database action')

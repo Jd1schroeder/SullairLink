@@ -27,7 +27,7 @@ from sullairlink.registers.catalog import (
 
 
 DEFAULT_DATABASE_PATH = Path("data") / "sullairlink.sqlite3"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def utc_now() -> str:
@@ -72,6 +72,12 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS operator_labels (
+    register_key TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS compressors (
@@ -200,6 +206,35 @@ CREATE INDEX IF NOT EXISTS idx_observations_register_time
 CREATE INDEX IF NOT EXISTS idx_observations_poll
     ON register_observations(poll_run_id);
 
+-- Export-ready envelope for selected local records. Collection does not depend
+-- on a remote database; an exporter can retry these rows independently.
+CREATE TABLE IF NOT EXISTS telemetry_outbox (
+    id INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    compressor_id INTEGER NOT NULL,
+    observation_id INTEGER,
+    payload_json TEXT NOT NULL,
+    captured_at_utc TEXT NOT NULL,
+    stored_at_utc TEXT NOT NULL,
+    queued_at_utc TEXT NOT NULL,
+    sent_at_utc TEXT,
+    acknowledged_at_utc TEXT,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'sent', 'acknowledged', 'failed')),
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    last_attempt_at_utc TEXT,
+    last_error TEXT,
+    remote_record_id TEXT,
+    FOREIGN KEY (compressor_id) REFERENCES compressors(id),
+    FOREIGN KEY (observation_id) REFERENCES register_observations(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_status
+    ON telemetry_outbox(status, queued_at_utc);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_compressor_time
+    ON telemetry_outbox(compressor_id, captured_at_utc);
+
 CREATE TABLE IF NOT EXISTS alarm_events (
     id INTEGER PRIMARY KEY,
     compressor_id INTEGER NOT NULL,
@@ -304,6 +339,41 @@ class SullairDatabase:
             connection.commit()
         assert row is not None
         return int(row["id"])
+
+    def operator_labels(self) -> dict[str, str]:
+        """Return database-backed operator terminology overrides."""
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT register_key, label FROM operator_labels ORDER BY register_key"
+            ).fetchall()
+        return {str(row["register_key"]): str(row["label"]) for row in rows}
+
+    def save_operator_labels(self, labels: dict[str, str]) -> dict[str, str]:
+        """Persist non-empty operator terminology overrides."""
+
+        now = utc_now()
+        with self._connect() as connection:
+            for register_key, label in labels.items():
+                normalized = str(label).strip()
+                if not normalized:
+                    connection.execute(
+                        "DELETE FROM operator_labels WHERE register_key=?",
+                        (register_key,),
+                    )
+                else:
+                    connection.execute(
+                        """
+                        INSERT INTO operator_labels(register_key, label, updated_at_utc)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(register_key) DO UPDATE SET
+                            label=excluded.label,
+                            updated_at_utc=excluded.updated_at_utc
+                        """,
+                        (register_key, normalized, now),
+                    )
+            connection.commit()
+        return self.operator_labels()
 
     def sync_catalog(
         self,
@@ -568,12 +638,14 @@ class SullairDatabase:
 
         tables = (
             "schema_metadata",
+            "operator_labels",
             "compressors",
             "catalog_versions",
             "register_definitions",
             "register_value_labels",
             "poll_runs",
             "register_observations",
+            "telemetry_outbox",
             "alarm_events",
             "metric_rollups",
         )
@@ -582,6 +654,78 @@ class SullairDatabase:
                 table: int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
                 for table in tables
             }
+
+    def enqueue_export(
+        self,
+        *,
+        event_id: str,
+        compressor_id: int,
+        payload: Any,
+        captured_at_utc: str,
+        observation_id: int | None = None,
+        stored_at_utc: str | None = None,
+    ) -> int:
+        """Queue one selected record for reliable remote export.
+
+        ``event_id`` is the idempotency key. Replaying the same event is safe
+        and returns the existing outbox row instead of creating a duplicate.
+        """
+
+        stored = _timestamp(stored_at_utc)
+        queued = utc_now()
+        payload_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO telemetry_outbox (
+                    event_id, compressor_id, observation_id, payload_json,
+                    captured_at_utc, stored_at_utc, queued_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_id) DO NOTHING
+                """,
+                (event_id, compressor_id, observation_id, payload_json,
+                 _timestamp(captured_at_utc), stored, queued),
+            )
+            row = connection.execute(
+                "SELECT id FROM telemetry_outbox WHERE event_id=?", (event_id,)
+            ).fetchone()
+            connection.commit()
+        assert row is not None
+        return int(row["id"])
+
+    def update_export_delivery(
+        self,
+        *,
+        event_id: str,
+        status: str,
+        sent_at_utc: str | None = None,
+        acknowledged_at_utc: str | None = None,
+        remote_record_id: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        """Record send/acknowledgement timestamps for an outbox event."""
+
+        if status not in {"pending", "sent", "acknowledged", "failed"}:
+            raise ValueError(f"Unsupported export status: {status}")
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE telemetry_outbox
+                SET status=?,
+                    sent_at_utc=COALESCE(?, sent_at_utc),
+                    acknowledged_at_utc=COALESCE(?, acknowledged_at_utc),
+                    attempt_count=attempt_count + 1,
+                    last_attempt_at_utc=?,
+                    last_error=?,
+                    remote_record_id=COALESCE(?, remote_record_id)
+                WHERE event_id=?
+                """,
+                (status, sent_at_utc, acknowledged_at_utc, utc_now(), error,
+                 remote_record_id, event_id),
+            )
+            if connection.execute("SELECT changes()").fetchone()[0] != 1:
+                raise KeyError(f"Unknown export event: {event_id}")
+            connection.commit()
 
     def latest_observations(
         self,

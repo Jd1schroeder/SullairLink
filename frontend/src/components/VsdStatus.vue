@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import type { Snapshot } from '../api'
 
-const props = defineProps<{ snapshot: Snapshot }>()
+const props = defineProps<{ snapshot: Snapshot; labels?: Record<string, string> }>()
 const scanLoading = ref(false)
 const scanError = ref('')
 const scanResult = ref<{ connected?: boolean; start?: number; end?: number; rpm_candidates?: Array<{ documented_address: number; raw: number }>; temperature_candidates?: Array<{ documented_address: number; raw: number; possible_fahrenheit?: number | null }>; error?: string } | null>(null)
@@ -12,9 +12,11 @@ const metrics = [
   ['Motor current', 'vfd_current', 'STS register 53099'],
   ['Frequency', 'vfd_frequency', 'STS register 53103'],
   ['Motor temperature protection', 'vfd_temperature_protection', 'STS register 53100'],
-  ['Drive temperature', 'vfd_drive_temperature', 'Provisional STS register 53105 · 1/16°F'],
+  ['Drive temperature', 'vfd_drive_temperature', 'STS register 53105 · 1/16°F'],
   ['DC-link voltage', 'vfd_dc_link_voltage', 'STS register 53092'],
 ] as const
+
+function label(key: string, fallback: string) { return props.labels?.[key] || fallback }
 
 function display(key: string | null) {
   if (!key) return 'Not mapped'
@@ -58,7 +60,7 @@ async function scanVsdRange() {
   </div>
   <div class="grid vsd-grid">
     <div v-for="metric in metrics" :key="metric[0]" class="card vsd-metric" :class="{ 'vsd-unmapped': !metric[1] }">
-      <div class="metric-label">{{ metric[0] }}</div>
+      <div class="metric-label">{{ label(metric[1], metric[0]) }}</div>
       <div class="metric-value">{{ display(metric[1]) }}</div>
       <div class="metric-meta">{{ metric[2] }}<span v-if="metric[1]"> · live snapshot</span></div>
     </div>
@@ -75,6 +77,6 @@ async function scanVsdRange() {
     <span v-if="scanResult.temperature_candidates?.length">Potential 139.8°F encodings: {{ scanResult.temperature_candidates.map(item => `${item.documented_address}=${item.raw} → ${item.possible_fahrenheit}°F`).join(', ') }}</span>
     <span v-else>No raw values matched the likely 139.8°F encodings.</span>
   </div>
-  <div class="vsd-note muted">Motor speed, current, frequency, temperature protection, and DC-link voltage are confirmed HMI mappings. Drive temperature uses provisional STS register 53105; adjacent 53106 returned the same scan value.</div>
+  <div class="vsd-note muted">VSD values are confirmed against both compressor HMIs. Drive temperature uses STS register 53105 with 1/16°F scaling; adjacent 53106 returned the same scan value.</div>
 </section>
 </template>

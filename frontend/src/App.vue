@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, type Catalog, type Observation, type RegisterDefinition, type Snapshot } from './api'
 import TrendChart from './components/TrendChart.vue'
 import VsdStatus from './components/VsdStatus.vue'
+import OperatorTerminology from './components/OperatorTerminology.vue'
 
 type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'diagnostics' | 'identity' | 'settings'
 const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'diagnostics', 'identity', 'settings']
@@ -28,6 +29,16 @@ const settingsLoading = ref(false)
 const settingsMessage = ref('')
 const displaySettings = ref({ unitSystem: 'imperial', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, precision: 2, staleSeconds: 15, startupView: 'overview' })
 const alarmSettings = ref({ communicationDelaySeconds: 10, bannerEnabled: true })
+const operatorLabels = ref<Record<string, string>>({
+  discharge: 'Line pressure', sump: 'Sump pressure', temperature: 'Discharge temperature',
+  power: 'Power', vfd_current: 'Motor current', airflow: 'Air delivery',
+  state: 'Operating state', mode: 'Operating mode', vfd_motor_speed: 'Motor speed',
+  vfd_frequency: 'Frequency', vfd_temperature_protection: 'Motor temperature protection',
+  vfd_drive_temperature: 'Drive temperature', vfd_dc_link_voltage: 'DC-link voltage',
+})
+let liveTimer: number | undefined
+let liveRequestActive = false
+const LIVE_REFRESH_MS = 1000
 
 const pageInfo: Record<View, [string, string]> = {
   overview: ['Overview', 'Live operating condition and recent activity'],
@@ -63,7 +74,8 @@ const trendDefinitions = computed(() => catalog.value.registers.filter((x) => (x
 const trendKey = ref('')
 const trendDefinition = computed(() => trendDefinitions.value.find((x) => x.key === trendKey.value))
 const identityRegisters = computed(() => catalog.value.registers.filter((x) => /identity|serial|software|part|model|controller/i.test(`${x.key} ${x.description} ${x.metric} ${x.category}`)))
-const liveMetrics: Array<[string, string]> = [['Package pressure', 'discharge'], ['Sump pressure', 'sump'], ['Discharge temperature', 'temperature'], ['Power', 'power'], ['Motor current', 'vfd_current'], ['Air delivery', 'airflow'], ['Operating state', 'state'], ['Operating mode', 'mode']]
+const baseLiveMetrics: Array<[string, string]> = [['Package pressure', 'discharge'], ['Sump pressure', 'sump'], ['Discharge temperature', 'temperature'], ['Power', 'power'], ['Motor current', 'vfd_current'], ['Air delivery', 'airflow'], ['Operating state', 'state'], ['Operating mode', 'mode']]
+const liveMetrics = computed(() => baseLiveMetrics.map(([fallback, key]) => [label(key, fallback), key] as [string, string]))
 const operationCounters: Array<[string, string]> = [['Machine powered', 'machine_hours'], ['Compressor enabled', 'enabled_hours'], ['Motor running', 'run_hours'], ['Compressor loaded', 'loaded_hours']]
 
 function setView(next: View) { view.value = next; location.hash = next; if (next === 'trends' && !history.value.length) loadHistory() }
@@ -79,6 +91,7 @@ function value(key: string, fallback = '—') {
   const formatted = formatNumber(item.value)
   return item.unit ? `${formatted} ${item.unit}` : formatted
 }
+function label(key: string, fallback: string) { return operatorLabels.value[key] || fallback }
 function counter(key: string) {
   const item = snapshot.value.counters?.[key]
   if (!item) return '—'
@@ -97,9 +110,26 @@ async function refresh() {
     const available = await api<{ registers: Record<string, number> }>('/api/history-available')
     historyCounts.value = available.registers || {}
     settings.value = await api<Record<string, any>>('/api/settings')
+    const labels = await api<{ labels: Record<string, string> }>('/api/operator-labels')
+    operatorLabels.value = { ...operatorLabels.value, ...(labels.labels || {}) }
+    const terminology = await api<{ labels: Record<string, string> }>('/api/operator-labels')
+    operatorLabels.value = { ...operatorLabels.value, ...(terminology.labels || {}) }
     if (!trendKey.value) trendKey.value = ['package_discharge_pressure', 'sump_pressure', 'vfd_motor_current', 'package_power'].find((key) => trendDefinitions.value.some((x) => x.key === key)) || trendDefinitions.value[0]?.key || ''
     if (view.value === 'trends') await loadHistory()
   } catch (error) { dataError.value = String(error) } finally { loading.value = false }
+}
+async function refreshLiveSnapshot() {
+  if (liveRequestActive) return
+  liveRequestActive = true
+  try {
+    snapshot.value = await api<Snapshot>('/api/read')
+  } catch (error) {
+    // Keep the last values visible during a transient poll failure. The next
+    // successful snapshot will update the connection status and timestamp.
+    if (!snapshot.value.time) dataError.value = String(error)
+  } finally {
+    liveRequestActive = false
+  }
 }
 async function saveSettings() {
   settingsLoading.value = true; settingsMessage.value = ''
@@ -120,6 +150,14 @@ async function purgeHistory() {
 }
 function saveDisplaySettings() { localStorage.setItem('sullairlink.display', JSON.stringify(displaySettings.value)); settingsMessage.value = 'Display preferences saved on this browser.' }
 function saveAlarmSettings() { localStorage.setItem('sullairlink.alarm', JSON.stringify(alarmSettings.value)); settingsMessage.value = 'Alarm presentation preferences saved on this browser.' }
+function applyOperatorLabels(labels: Record<string, string>) { operatorLabels.value = labels }
+async function saveOperatorLabels() {
+  try {
+    const result = await api<{ labels: Record<string, string> }>('/api/operator-labels', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ labels: operatorLabels.value }) })
+    operatorLabels.value = { ...operatorLabels.value, ...result.labels }
+    settingsMessage.value = 'Operator terminology saved to SQLite.'
+  } catch (error) { settingsMessage.value = String(error) }
+}
 async function loadHistory() {
   if (!trendKey.value) return
   try { const result = await api<{ observations: Observation[]; error?: string }>(`/api/history?key=${encodeURIComponent(trendKey.value)}`); history.value = result.observations || []; historyError.value = result.error || '' }
@@ -130,7 +168,19 @@ async function openRegister(item: RegisterDefinition) { selected.value = item; l
 function closeModal() { selected.value = null; livePreview.value = null }
 function resetRegisterPage() { page.value = 1 }
 
-onMounted(() => { try { displaySettings.value = { ...displaySettings.value, ...JSON.parse(localStorage.getItem('sullairlink.display') || '{}') }; alarmSettings.value = { ...alarmSettings.value, ...JSON.parse(localStorage.getItem('sullairlink.alarm') || '{}') } } catch {} window.addEventListener('hashchange', () => { const next = location.hash.slice(1) as View; if (views.includes(next)) view.value = next }); refresh() })
+function handleHashChange() { const next = location.hash.slice(1) as View; if (views.includes(next)) view.value = next }
+
+onMounted(() => {
+  try { displaySettings.value = { ...displaySettings.value, ...JSON.parse(localStorage.getItem('sullairlink.display') || '{}') }; alarmSettings.value = { ...alarmSettings.value, ...JSON.parse(localStorage.getItem('sullairlink.alarm') || '{}') } } catch {}
+  window.addEventListener('hashchange', handleHashChange)
+  refresh()
+  liveTimer = window.setInterval(refreshLiveSnapshot, LIVE_REFRESH_MS)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', handleHashChange)
+  if (liveTimer !== undefined) window.clearInterval(liveTimer)
+})
 </script>
 
 <template>
@@ -146,7 +196,8 @@ onMounted(() => { try { displaySettings.value = { ...displaySettings.value, ...J
       <section v-else-if="view === 'diagnostics'"><div class="grid cols"><div class="card"><h2>Collector</h2><div class="kv"><div><small>Connection</small><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div><div><small>Collector</small><strong>{{ snapshot.collector?.running ? 'Running' : 'Stopped' }}</strong></div><div><small>Recording</small><strong>{{ snapshot.collector?.recording_enabled ? 'Enabled' : 'Disabled' }}</strong></div><div><small>Last update</small><strong>{{ snapshot.time || '—' }}</strong></div></div></div><div class="card"><h2>Connection</h2><div class="kv"><div v-for="(value, key) in diagnostics.connection" :key="key"><small>{{ key }}</small><strong>{{ value }}</strong></div></div></div></div><div class="card"><h2>Database and catalog</h2><pre>{{ JSON.stringify({ database: diagnostics.database, catalog: diagnostics.catalog }, null, 2) }}</pre></div></section>
       <section v-else-if="view === 'identity'"><div class="card"><h2>Controller and software information</h2><p class="muted">Definitions likely to contain model, serial, hardware, and software identity.</p><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Address</th><th>Type</th></tr></thead><tbody><tr v-for="item in identityRegisters" :key="item.key" @click="openRegister(item)"><td>{{ item.key }}</td><td>{{ item.description }}</td><td>{{ item.address }}</td><td>{{ item.raw_type || '—' }}</td></tr><tr v-if="!identityRegisters.length"><td colspan="4" class="empty">No identity definitions are cataloged yet.</td></tr></tbody></table></div></div></section>
       <section v-else-if="view === 'settings'"><div class="settings-grid"><div class="card"><h2>Collection</h2><p class="muted">Runtime collector settings. Changes affect local polling only.</p><div class="form-grid"><label>Live poll interval (seconds)<input v-model.number="settings.collection.fast_interval_seconds" type="number" min="1" max="60"></label><label>Counter poll interval (seconds)<input v-model.number="settings.collection.counter_interval_seconds" type="number" min="10" max="3600"></label><label>Connection timeout (seconds)<input v-model.number="settings.collection.timeout_seconds" type="number" min="0.5" max="10" step="0.5"></label></div><button @click="saveSettings">{{ settingsLoading ? 'Applying…' : 'Apply collection settings' }}</button></div><div class="card"><h2>Recording and history</h2><p class="muted">Recording changes local SQLite storage only; it never writes to the compressor.</p><label class="switch"><span>Save data</span><input type="checkbox" v-model="settings.collection.recording_enabled"></label><div class="form-grid"><label>Retention period (days)<input v-model.number="settings.retention_days" type="number" min="1" max="3650"></label></div><div class="kv"><div><small>Database path</small><strong>{{ settings.database.path || '—' }}</strong></div><div><small>Database size</small><strong>{{ settings.database.size_bytes || 0 }} bytes</strong></div><div><small>Recorded observations</small><strong>{{ settings.database.tables?.register_observations || 0 }}</strong></div></div><button class="danger-action" @click="purgeHistory">Purge older history</button></div><div class="card"><h2>Display preferences</h2><p class="muted">Saved in this browser; they do not change controller values.</p><div class="form-grid"><label>Units<select v-model="displaySettings.unitSystem"><option value="imperial">Imperial</option><option value="metric">Metric</option></select></label><label>Time zone<input v-model="displaySettings.timeZone" type="text"></label><label>Decimal precision<input v-model.number="displaySettings.precision" type="number" min="0" max="4"></label><label>Stale-data threshold (seconds)<input v-model.number="displaySettings.staleSeconds" type="number" min="5" max="300"></label><label>Startup page<select v-model="displaySettings.startupView"><option v-for="item in views" :key="item" :value="item">{{ pageInfo[item][0] }}</option></select></label></div><button @click="saveDisplaySettings">Save display preferences</button></div><div class="card"><h2>Alarm behavior</h2><p class="muted">Alarm presentation preferences are local to this browser.</p><div class="form-grid"><label>Communication-failure delay (seconds)<input v-model.number="alarmSettings.communicationDelaySeconds" type="number" min="0" max="300"></label></div><label class="switch"><span>Show abnormal-condition banner</span><input type="checkbox" v-model="alarmSettings.bannerEnabled"></label><button @click="saveAlarmSettings">Save alarm preferences</button></div><div class="card"><h2>Connection profile</h2><p class="muted">Read-only profile. Use Refresh to test the current connection.</p><div class="kv"><div><small>Host</small><strong>{{ settings.connection.host || '—' }}</strong></div><div><small>Port</small><strong>{{ settings.connection.port || '—' }}</strong></div><div><small>Device ID</small><strong>{{ settings.connection.device_id || '—' }}</strong></div><div><small>Mode</small><strong>{{ settings.connection.mode || '—' }}</strong></div></div><button @click="refresh">Test connection</button></div></div><div v-if="settingsMessage" class="notice">{{ settingsMessage }}</div></section>
-      <VsdStatus v-if="view === 'overview'" :snapshot="snapshot" />
+      <VsdStatus v-if="view === 'overview'" :snapshot="snapshot" :labels="operatorLabels" />
+      <OperatorTerminology v-if="view === 'settings'" :labels="operatorLabels" @saved="applyOperatorLabels" />
     </main>
   </div>
   <div v-if="selected" class="modal-back" @click.self="closeModal"><div class="modal"><div class="modal-head"><div><div class="eyebrow">Register definition</div><h2>{{ selected.description || selected.key }}</h2><div class="muted">{{ selected.key }}</div></div><button class="close" @click="closeModal">×</button></div><div class="kv modal-grid"><div v-for="item in [['Documented address',selected.address],['Wire address',selected.wire_address],['Width',selected.width],['Function',selected.function_code],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div></div><div class="live"><div class="eyebrow">Live data preview</div><strong v-if="previewLoading">Reading…</strong><strong v-else>{{ livePreview?.value ?? '—' }} {{ livePreview?.unit || '' }}</strong><div class="muted">Raw: {{ JSON.stringify(livePreview?.raw) || '—' }}</div><div v-if="livePreview?.error" class="notice">{{ livePreview.error }}</div><button @click="openRegister(selected!)">Refresh live value</button></div><p class="notice">{{ selected.notes || 'Verify provisional mappings against the HMI before relying on this value.' }}</p></div></div>
