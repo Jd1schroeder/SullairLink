@@ -935,7 +935,7 @@ def history_payload(register_key=None):
                 'error': 'Collector has not initialized a compressor record'}
     return {
         'register_key': register_key,
-        'observations': DATABASE.latest_observations(
+        'observations': DATABASE.history_observations(
             compressor_id=COLLECTOR.compressor_id,
             register_key=register_key or None,
             limit=500,
@@ -990,6 +990,7 @@ def settings_payload():
             'counter_interval_seconds': {'min': 10, 'max': 3600},
             'timeout_seconds': {'min': 0.5, 'max': 10},
             'history_interval_seconds': {'min': 10, 'max': 3600},
+            'history_raw_days': {'min': 1, 'max': 3650},
             'history_retention_days': {'min': 1, 'max': 3650},
         },
     }
@@ -1124,6 +1125,7 @@ class Handler(BaseHTTPRequestHandler):
                     counter_interval_seconds=settings.get('counter_interval_seconds'),
                     timeout_seconds=settings.get('timeout_seconds'),
                     history_interval_seconds=settings.get('history_interval_seconds'),
+                    history_raw_days=settings.get('history_raw_days'),
                     history_retention_days=settings.get('history_retention_days'),
                 )
                 if isinstance(settings.get('recording_enabled'), bool):

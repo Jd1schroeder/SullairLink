@@ -154,8 +154,9 @@ CREATE TABLE IF NOT EXISTS register_value_labels (
     UNIQUE(catalog_version_id, register_key, raw_value)
 );
 
-CREATE INDEX IF NOT EXISTS idx_register_value_labels_lookup
-    ON register_value_labels(catalog_version_id, register_key, raw_value);
+-- The UNIQUE constraint already provides the lookup index for this key.
+-- Remove the older explicit duplicate when upgrading an existing database.
+DROP INDEX IF EXISTS idx_register_value_labels_lookup;
 
 CREATE TABLE IF NOT EXISTS poll_runs (
     id INTEGER PRIMARY KEY,
@@ -176,6 +177,9 @@ CREATE TABLE IF NOT EXISTS poll_runs (
 
 CREATE INDEX IF NOT EXISTS idx_poll_runs_compressor_time
     ON poll_runs(compressor_id, started_at_utc);
+
+CREATE INDEX IF NOT EXISTS idx_poll_runs_compressor_finished
+    ON poll_runs(compressor_id, finished_at_utc);
 
 CREATE TABLE IF NOT EXISTS register_observations (
     id INTEGER PRIMARY KEY,
@@ -209,6 +213,9 @@ CREATE INDEX IF NOT EXISTS idx_observations_numeric_register
 
 CREATE INDEX IF NOT EXISTS idx_observations_poll
     ON register_observations(poll_run_id);
+
+CREATE INDEX IF NOT EXISTS idx_observations_compressor_time
+    ON register_observations(compressor_id, captured_at_utc);
 
 -- Export-ready envelope for selected local records. Collection does not depend
 -- on a remote database; an exporter can retry these rows independently.
@@ -276,6 +283,9 @@ CREATE TABLE IF NOT EXISTS metric_rollups (
     FOREIGN KEY (register_definition_id) REFERENCES register_definitions(id),
     UNIQUE(compressor_id, register_definition_id, bucket_start_utc, bucket_seconds)
 );
+
+CREATE INDEX IF NOT EXISTS idx_rollups_compressor_time
+    ON metric_rollups(compressor_id, bucket_start_utc);
 """
 
 
@@ -674,6 +684,92 @@ class SullairDatabase:
             for row in rows
         }
 
+    def rollup_numeric_history_before(
+        self,
+        *,
+        compressor_id: int,
+        before_utc: str,
+        bucket_seconds: int = 3600,
+    ) -> int:
+        """Aggregate older numeric observations into idempotent time buckets."""
+
+        bucket_seconds = max(60, min(int(bucket_seconds), 86_400))
+        query = """
+            WITH numeric_observations AS (
+                SELECT
+                    o.compressor_id,
+                    o.register_definition_id,
+                    o.id,
+                    o.captured_at_utc,
+                    o.decoded_numeric,
+                    strftime(
+                        '%Y-%m-%dT%H:%M:%SZ',
+                        datetime(
+                            (CAST(strftime('%s', o.captured_at_utc) AS INTEGER) / ?) * ?,
+                            'unixepoch'
+                        )
+                    ) AS bucket_start_utc
+                FROM register_observations o
+                WHERE o.compressor_id=?
+                  AND o.captured_at_utc < ?
+                  AND o.decoded_numeric IS NOT NULL
+            ), ranked AS (
+                SELECT
+                    compressor_id,
+                    register_definition_id,
+                    bucket_start_utc,
+                    COUNT(*) OVER bucket AS sample_count,
+                    FIRST_VALUE(decoded_numeric) OVER first_bucket AS first_numeric,
+                    MIN(decoded_numeric) OVER bucket AS minimum_numeric,
+                    AVG(decoded_numeric) OVER bucket AS average_numeric,
+                    MAX(decoded_numeric) OVER bucket AS maximum_numeric,
+                    FIRST_VALUE(decoded_numeric) OVER last_bucket AS last_numeric,
+                    ROW_NUMBER() OVER first_bucket AS bucket_row
+                FROM numeric_observations
+                WINDOW
+                    bucket AS (
+                        PARTITION BY compressor_id, register_definition_id, bucket_start_utc
+                    ),
+                    first_bucket AS (
+                        PARTITION BY compressor_id, register_definition_id, bucket_start_utc
+                        ORDER BY captured_at_utc, id
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                    ),
+                    last_bucket AS (
+                        PARTITION BY compressor_id, register_definition_id, bucket_start_utc
+                        ORDER BY captured_at_utc DESC, id DESC
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                    )
+            )
+            INSERT INTO metric_rollups (
+                compressor_id, register_definition_id, bucket_start_utc,
+                bucket_seconds, sample_count, first_numeric, minimum_numeric,
+                average_numeric, maximum_numeric, last_numeric
+            )
+            SELECT
+                compressor_id, register_definition_id, bucket_start_utc,
+                ?, sample_count, first_numeric, minimum_numeric,
+                average_numeric, maximum_numeric, last_numeric
+            FROM ranked
+            WHERE bucket_row=1
+            ON CONFLICT(compressor_id, register_definition_id, bucket_start_utc, bucket_seconds)
+            DO UPDATE SET
+                sample_count=excluded.sample_count,
+                first_numeric=excluded.first_numeric,
+                minimum_numeric=excluded.minimum_numeric,
+                average_numeric=excluded.average_numeric,
+                maximum_numeric=excluded.maximum_numeric,
+                last_numeric=excluded.last_numeric
+        """
+        with self._connect() as connection:
+            connection.execute(
+                query,
+                (bucket_seconds, bucket_seconds, compressor_id, before_utc, bucket_seconds),
+            )
+            changed = int(connection.execute("SELECT changes()").fetchone()[0])
+            connection.commit()
+        return changed
+
     def enqueue_export(
         self,
         *,
@@ -771,18 +867,75 @@ class SullairDatabase:
             rows = connection.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
+    def history_observations(
+        self,
+        *,
+        compressor_id: int,
+        register_key: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Return recent raw samples plus older hourly rollup samples."""
+
+        query = """
+            SELECT h.*, d.register_key, d.tag, d.description, d.metric
+            FROM (
+                SELECT
+                    o.id, o.poll_run_id, o.compressor_id,
+                    o.register_definition_id, o.captured_at_utc, o.source,
+                    o.raw_word_0, o.raw_word_1, o.raw_words_json,
+                    o.decoded_numeric, o.decoded_text, o.decoded_json,
+                    o.unit, o.status, o.error_code, o.error_text,
+                    o.response_ms
+                FROM register_observations o
+                WHERE o.compressor_id=?
+                UNION ALL
+                SELECT
+                    NULL AS id, NULL AS poll_run_id, r.compressor_id,
+                    r.register_definition_id, r.bucket_start_utc,
+                    'rollup' AS source, NULL AS raw_word_0,
+                    NULL AS raw_word_1, NULL AS raw_words_json,
+                    r.average_numeric AS decoded_numeric,
+                    NULL AS decoded_text, NULL AS decoded_json,
+                    NULL AS unit, 'ok' AS status, NULL AS error_code,
+                    NULL AS error_text, NULL AS response_ms
+                FROM metric_rollups r
+                WHERE r.compressor_id=?
+            ) h
+            JOIN register_definitions d ON d.id=h.register_definition_id
+            WHERE h.decoded_numeric IS NOT NULL
+        """
+        params: list[Any] = [compressor_id, compressor_id]
+        if register_key is not None:
+            query += " AND d.register_key=?"
+            params.append(register_key)
+        query += " ORDER BY h.captured_at_utc DESC LIMIT ?"
+        params.append(max(1, min(limit, 10_000)))
+        with self._connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
     def history_counts(self, *, compressor_id: int) -> dict[str, int]:
         """Return numeric observation counts by register for trend selection."""
 
         query = """
-            SELECT d.register_key, COUNT(*) AS sample_count
-            FROM register_observations o
-            JOIN register_definitions d ON d.id=o.register_definition_id
-            WHERE o.compressor_id=? AND o.decoded_numeric IS NOT NULL
-            GROUP BY d.register_key
+            SELECT register_key, SUM(sample_count) AS sample_count
+            FROM (
+                SELECT d.register_key, COUNT(*) AS sample_count
+                FROM register_observations o
+                JOIN register_definitions d ON d.id=o.register_definition_id
+                WHERE o.compressor_id=? AND o.decoded_numeric IS NOT NULL
+                GROUP BY d.register_key
+                UNION ALL
+                SELECT d.register_key, SUM(r.sample_count) AS sample_count
+                FROM metric_rollups r
+                JOIN register_definitions d ON d.id=r.register_definition_id
+                WHERE r.compressor_id=?
+                GROUP BY d.register_key
+            )
+            GROUP BY register_key
         """
         with self._connect() as connection:
-            rows = connection.execute(query, (compressor_id,)).fetchall()
+            rows = connection.execute(query, (compressor_id, compressor_id)).fetchall()
         return {str(row["register_key"]): int(row["sample_count"]) for row in rows}
 
     def lookup_value_label(self, *, register_key: str, raw_value: int) -> dict[str, Any] | None:
@@ -817,8 +970,16 @@ class SullairDatabase:
             rows = connection.execute(query, (register_key,)).fetchall()
         return [dict(row) for row in rows]
 
-    def purge_history_before(self, *, compressor_id: int, before_utc: str) -> int:
-        """Delete recorded observations older than an explicit UTC cutoff."""
+    def purge_history_before(
+        self,
+        *,
+        compressor_id: int,
+        before_utc: str,
+        raw_before_utc: str | None = None,
+    ) -> int:
+        """Delete raw history while retaining rollups through ``before_utc``."""
+
+        raw_cutoff = raw_before_utc or before_utc
 
         with self._connect() as connection:
             observation_cursor = connection.execute(
@@ -830,7 +991,7 @@ class SullairDatabase:
                       WHERE e.observation_id=register_observations.id
                   )
                 """,
-                (compressor_id, before_utc),
+                (compressor_id, raw_cutoff),
             )
             rollup_cursor = connection.execute(
                 "DELETE FROM metric_rollups WHERE compressor_id=? AND bucket_start_utc < ?",
@@ -845,7 +1006,7 @@ class SullairDatabase:
                       WHERE o.poll_run_id=poll_runs.id
                   )
                 """,
-                (compressor_id, before_utc),
+                (compressor_id, raw_cutoff),
             )
             connection.commit()
             return sum(

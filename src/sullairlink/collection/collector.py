@@ -74,6 +74,7 @@ class CollectorConfig:
     counter_interval_seconds: float = 60.0
     timeout_seconds: float = 2.0
     history_interval_seconds: float = 300.0
+    history_raw_days: int = 30
     history_retention_days: int = 365
 
 
@@ -101,6 +102,7 @@ class PollingCollector:
             "counter_interval_seconds": float(self.config.counter_interval_seconds),
             "timeout_seconds": float(self.config.timeout_seconds),
             "history_interval_seconds": float(self.config.history_interval_seconds),
+            "history_raw_days": int(self.config.history_raw_days),
             "history_retention_days": int(self.config.history_retention_days),
         }
         self._last_history_recorded_at: dict[str, float] = {}
@@ -117,6 +119,7 @@ class PollingCollector:
                 "fast_interval_seconds": self.config.fast_interval_seconds,
                 "counter_interval_seconds": self.config.counter_interval_seconds,
                 "history_interval_seconds": self.config.history_interval_seconds,
+                "history_raw_days": self.config.history_raw_days,
             },
         }
 
@@ -177,6 +180,7 @@ class PollingCollector:
                                 counter_interval_seconds: float | None = None,
                                 timeout_seconds: float | None = None,
                                 history_interval_seconds: float | None = None,
+                                 history_raw_days: int | None = None,
                                 history_retention_days: int | None = None) -> dict[str, float | int | bool]:
         """Update bounded runtime settings without changing controller configuration."""
 
@@ -190,6 +194,10 @@ class PollingCollector:
             if history_interval_seconds is not None:
                 self._runtime_settings["history_interval_seconds"] = min(
                     3600.0, max(10.0, float(history_interval_seconds))
+                )
+            if history_raw_days is not None:
+                self._runtime_settings["history_raw_days"] = min(
+                    3650, max(1, int(history_raw_days))
                 )
             if history_retention_days is not None:
                 self._runtime_settings["history_retention_days"] = min(
@@ -548,12 +556,25 @@ class PollingCollector:
         if now - self._last_retention_purge_at < 3600.0:
             return
         retention_days = int(self.collection_settings()["history_retention_days"])
+        raw_days = min(
+            int(self.collection_settings()["history_raw_days"]),
+            retention_days,
+        )
+        raw_cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=raw_days)
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         cutoff = (
             datetime.now(timezone.utc) - timedelta(days=retention_days)
         ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        self.database.rollup_numeric_history_before(
+            compressor_id=self.compressor_id or 0,
+            before_utc=raw_cutoff,
+            bucket_seconds=3600,
+        )
         self.database.purge_history_before(
             compressor_id=self.compressor_id or 0,
             before_utc=cutoff,
+            raw_before_utc=raw_cutoff,
         )
         self._last_retention_purge_at = now
 

@@ -171,6 +171,61 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(database.table_counts()["register_observations"], 1)
             self.assertEqual(database.table_counts()["poll_runs"], 1)
 
+    def test_old_numeric_history_rolls_up_before_raw_purge(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="fast",
+                source="test",
+                connection_state="connected",
+                observations=(
+                    RegisterObservation(
+                        register_key="package_discharge_pressure",
+                        raw_words=(1600,),
+                        decoded_numeric=100.0,
+                        captured_at_utc="2020-01-01T00:05:00.000Z",
+                    ),
+                    RegisterObservation(
+                        register_key="package_discharge_pressure",
+                        raw_words=(1616,),
+                        decoded_numeric=101.0,
+                        captured_at_utc="2020-01-01T00:35:00.000Z",
+                    ),
+                ),
+                started_at_utc="2020-01-01T00:35:00.000Z",
+                finished_at_utc="2020-01-01T00:35:01.000Z",
+            )
+
+            changed = database.rollup_numeric_history_before(
+                compressor_id=compressor_id,
+                before_utc="2021-01-01T00:00:00.000Z",
+                bucket_seconds=3600,
+            )
+            self.assertEqual(changed, 1)
+            self.assertEqual(database.table_counts()["metric_rollups"], 1)
+
+            database.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2019-01-01T00:00:00.000Z",
+                raw_before_utc="2021-01-01T00:00:00.000Z",
+            )
+            self.assertEqual(database.table_counts()["register_observations"], 0)
+            history = database.history_observations(
+                compressor_id=compressor_id,
+                register_key="package_discharge_pressure",
+            )
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0]["source"], "rollup")
+            self.assertEqual(history[0]["decoded_numeric"], 100.5)
+            self.assertEqual(database.history_counts(compressor_id=compressor_id)[
+                "package_discharge_pressure"
+            ], 2)
+
     def test_schema_has_wal_and_foreign_keys(self):
         with self.database_fixture() as directory:
             path = Path(directory) / "sullairlink.sqlite3"
@@ -179,6 +234,19 @@ class DatabaseTests(unittest.TestCase):
             with database._connect() as connection:
                 self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "wal")
                 self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+                indexes = {
+                    row[1]
+                    for row in connection.execute("PRAGMA index_list(register_observations)")
+                }
+                self.assertIn("idx_observations_compressor_time", indexes)
+                self.assertIn("idx_poll_runs_compressor_finished", {
+                    row[1]
+                    for row in connection.execute("PRAGMA index_list(poll_runs)")
+                })
+                self.assertNotIn("idx_register_value_labels_lookup", {
+                    row[1]
+                    for row in connection.execute("PRAGMA index_list(register_value_labels)")
+                })
 
 
 if __name__ == "__main__":
