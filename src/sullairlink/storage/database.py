@@ -203,6 +203,10 @@ CREATE TABLE IF NOT EXISTS register_observations (
 CREATE INDEX IF NOT EXISTS idx_observations_register_time
     ON register_observations(compressor_id, register_definition_id, captured_at_utc);
 
+CREATE INDEX IF NOT EXISTS idx_observations_numeric_register
+    ON register_observations(compressor_id, register_definition_id, captured_at_utc)
+    WHERE decoded_numeric IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_observations_poll
     ON register_observations(poll_run_id);
 
@@ -234,6 +238,9 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_status
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_compressor_time
     ON telemetry_outbox(compressor_id, captured_at_utc);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_observation
+ON telemetry_outbox(observation_id);
 
 CREATE TABLE IF NOT EXISTS alarm_events (
     id INTEGER PRIMARY KEY,
@@ -277,6 +284,7 @@ class SullairDatabase:
 
     def __init__(self, path: str | Path = DEFAULT_DATABASE_PATH):
         self.path = Path(path)
+        self._definition_id_cache: dict[str, dict[str, int]] = {}
 
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection, None, None]:
@@ -526,6 +534,7 @@ class SullairDatabase:
                     ),
                 )
             connection.commit()
+        self._definition_id_cache.pop(version_key, None)
         return version_key
 
     def record_poll(
@@ -556,20 +565,25 @@ class SullairDatabase:
                 raise KeyError(f"Unknown catalog version: {catalog_version}")
             catalog_id = int(catalog_row["id"])
 
-            definition_ids: dict[str, int] = {}
-            for observation in observations:
-                row = connection.execute(
+            definition_ids = self._definition_id_cache.get(catalog_version)
+            if definition_ids is None:
+                rows = connection.execute(
                     """
-                    SELECT id FROM register_definitions
-                    WHERE catalog_version_id=? AND register_key=?
+                    SELECT register_key, id FROM register_definitions
+                    WHERE catalog_version_id=?
                     """,
-                    (catalog_id, observation.register_key),
-                ).fetchone()
-                if row is None:
+                    (catalog_id,),
+                ).fetchall()
+                definition_ids = {
+                    str(row["register_key"]): int(row["id"])
+                    for row in rows
+                }
+                self._definition_id_cache[catalog_version] = definition_ids
+            for observation in observations:
+                if observation.register_key not in definition_ids:
                     raise KeyError(
                         f"Register {observation.register_key!r} is not in catalog {catalog_version}"
                     )
-                definition_ids[observation.register_key] = int(row["id"])
 
             success_count = sum(observation.status == "ok" for observation in observations)
             error_count = len(observations) - success_count
@@ -650,10 +664,15 @@ class SullairDatabase:
             "metric_rollups",
         )
         with self._connect() as connection:
-            return {
-                table: int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+            query = " UNION ALL ".join(
+                f"SELECT ? AS table_name, COUNT(*) AS row_count FROM {table}"
                 for table in tables
-            }
+            )
+            rows = connection.execute(query, tables).fetchall()
+        return {
+            str(row["table_name"]): int(row["row_count"])
+            for row in rows
+        }
 
     def enqueue_export(
         self,
@@ -802,15 +821,37 @@ class SullairDatabase:
         """Delete recorded observations older than an explicit UTC cutoff."""
 
         with self._connect() as connection:
-            connection.execute(
-                "DELETE FROM register_observations WHERE compressor_id=? AND captured_at_utc < ?",
+            observation_cursor = connection.execute(
+                """
+                DELETE FROM register_observations
+                WHERE compressor_id=? AND captured_at_utc < ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM telemetry_outbox e
+                      WHERE e.observation_id=register_observations.id
+                  )
+                """,
                 (compressor_id, before_utc),
             )
-            connection.execute(
-                "DELETE FROM poll_runs WHERE compressor_id=? AND finished_at_utc < ?",
+            rollup_cursor = connection.execute(
+                "DELETE FROM metric_rollups WHERE compressor_id=? AND bucket_start_utc < ?",
                 (compressor_id, before_utc),
             )
-            return int(connection.execute("SELECT changes()").fetchone()[0])
+            poll_cursor = connection.execute(
+                """
+                DELETE FROM poll_runs
+                WHERE compressor_id=? AND finished_at_utc < ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM register_observations o
+                      WHERE o.poll_run_id=poll_runs.id
+                  )
+                """,
+                (compressor_id, before_utc),
+            )
+            connection.commit()
+            return sum(
+                max(0, int(cursor.rowcount))
+                for cursor in (observation_cursor, rollup_cursor, poll_cursor)
+            )
 
 
 __all__ = [

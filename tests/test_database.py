@@ -131,6 +131,46 @@ class DatabaseTests(unittest.TestCase):
 
             self.assertEqual(database.table_counts()["poll_runs"], 0)
 
+    def test_history_purge_preserves_observations_queued_for_export(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="fast",
+                source="test",
+                connection_state="connected",
+                observations=(RegisterObservation(
+                    register_key="package_discharge_pressure",
+                    raw_words=(1607,),
+                    decoded_numeric=100.4375,
+                    captured_at_utc="2020-01-01T00:00:00.000Z",
+                ),),
+                started_at_utc="2020-01-01T00:00:00.000Z",
+                finished_at_utc="2020-01-01T00:00:01.000Z",
+            )
+            with database._connect() as connection:
+                observation_id = int(connection.execute(
+                    "SELECT id FROM register_observations LIMIT 1"
+                ).fetchone()[0])
+            database.enqueue_export(
+                event_id="purge-protected-event",
+                compressor_id=compressor_id,
+                observation_id=observation_id,
+                payload={"value": 100.4375},
+                captured_at_utc="2020-01-01T00:00:00.000Z",
+            )
+
+            self.assertEqual(database.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2021-01-01T00:00:00.000Z",
+            ), 0)
+            self.assertEqual(database.table_counts()["register_observations"], 1)
+            self.assertEqual(database.table_counts()["poll_runs"], 1)
+
     def test_schema_has_wal_and_foreign_keys(self):
         with self.database_fixture() as directory:
             path = Path(directory) / "sullairlink.sqlite3"

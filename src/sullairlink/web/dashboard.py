@@ -6,9 +6,12 @@ Requires: pymodbus 3.16.1
 """
 
 from datetime import datetime, timedelta, timezone
+import gzip
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from pymodbus.client import ModbusTcpClient
@@ -146,54 +149,124 @@ PENDING_CATEGORIES = {
 }
 
 
+def _read_input_registers(client, *, address: int, count: int):
+    """Serialize one Modbus request so long scans yield to live polling."""
+
+    with read_lock:
+        return client.read_input_registers(
+            address=address,
+            count=count,
+            device_id=DEVICE_ID,
+        )
+
+
+def _read_input_ranges(client, definitions):
+    """Read input-register definitions in <=120-word batches with fallback."""
+
+    ordered = sorted(definitions, key=lambda item: item[0])
+    batches = []
+    current = []
+    start = end = None
+    for documented_address, width in ordered:
+        wire_start = documented_address - 1
+        wire_end = wire_start + width - 1
+        if current and wire_end - int(start) + 1 > 120:
+            batches.append((int(start), int(end), current))
+            current = []
+            start = end = None
+        if not current:
+            start = wire_start
+        current.append((documented_address, width))
+        end = max(int(end or wire_end), wire_end)
+    if current:
+        batches.append((int(start), int(end), current))
+
+    result = {}
+    for batch_start, batch_end, batch in batches:
+        count = batch_end - batch_start + 1
+        try:
+            response = _read_input_registers(
+                client, address=batch_start, count=count
+            )
+            raw_words = list(response.registers) if not response.isError() else []
+            if response.isError() or len(raw_words) < count:
+                raise ValueError('batch read returned an error or short response')
+            for documented_address, width in batch:
+                offset = documented_address - 1 - batch_start
+                result[documented_address] = (raw_words[offset:offset + width], None)
+        except Exception:
+            for documented_address, width in batch:
+                try:
+                    response = _read_input_registers(
+                        client, address=documented_address - 1, count=width
+                    )
+                    if response.isError():
+                        result[documented_address] = (None, str(response))
+                    else:
+                        words = list(response.registers)
+                        if len(words) < width:
+                            raise ValueError('short response')
+                        result[documented_address] = (words, None)
+                except Exception as exc:
+                    result[documented_address] = (
+                        None,
+                        f'{type(exc).__name__}: {exc}',
+                    )
+    return result
+
+
 def read_extended():
-    """On-demand, sequential, read-only scan of documented register inventory."""
+    """On-demand, batched, read-only scan of documented register inventory."""
     output = {'connected': False, 'time': datetime.now().isoformat(timespec='seconds'),
               'groups': {}, 'pending': PENDING_CATEGORIES}
-    with read_lock:
-        client = ModbusTcpClient(host=COMPRESSOR_IP, port=MODBUS_PORT,
-                                 timeout=2, retries=0)
-        try:
+    client = ModbusTcpClient(host=COMPRESSOR_IP, port=MODBUS_PORT,
+                             timeout=2, retries=0)
+    try:
+        with read_lock:
             if not client.connect():
                 output['error'] = 'TCP connection failed'
                 return output
-            output['connected'] = True
-            for group, entries in EXTENDED.items():
-                values = []
-                for label, register, kind in entries:
-                    item = {'label': label, 'register': register, 'value': None,
-                            'unit': '', 'kind': kind}
-                    try:
-                        count = 2 if kind in ('minutes32','uint32') else 1
-                        response = client.read_input_registers(
-                            address=register-1, count=count, device_id=DEVICE_ID)
-                        if response.isError():
-                            item['error'] = str(response)
-                        else:
-                            raw = response.registers
-                            item['raw'] = raw
-                            if count == 2:
-                                item['value'] = raw[0]*65536 + raw[1]
-                                if kind == 'minutes32':
-                                    item['unit'] = 'minutes'
-                            elif kind == 'volts':
-                                item['value'] = round(raw[0]/100, 2)
-                                item['unit'] = 'V'
-                            elif kind in ('psig','fahrenheit'):
-                                item['value'] = round(raw[0]/16, 2)
-                                item['unit'] = 'PSIG' if kind == 'psig' else '°F'
-                            elif kind == 'bits':
-                                item['value'] = f'0x{raw[0]:04X}'
-                                item['active_bits'] = [i for i in range(16) if raw[0] & (1<<i)]
-                            else:
-                                item['value'] = raw[0]
-                    except Exception as exc:
-                        item['error'] = f'{type(exc).__name__}: {exc}'
-                    values.append(item)
-                output['groups'][group] = values
-        except Exception as exc:
-            output['error'] = f'{type(exc).__name__}: {exc}'
-        finally:
+        output['connected'] = True
+        raw_by_register = _read_input_ranges(
+            client,
+            [
+                (register, get_register(register).width)
+                for entries in EXTENDED.values()
+                for _label, register, _kind in entries
+            ],
+        )
+        for group, entries in EXTENDED.items():
+            values = []
+            for label, register, kind in entries:
+                item = {'label': label, 'register': register, 'value': None,
+                        'unit': '', 'kind': kind}
+                raw, error = raw_by_register.get(register, (None, 'No read result'))
+                if error:
+                    item['error'] = error
+                elif raw is not None:
+                    item['raw'] = raw
+                    count = len(raw)
+                    if count == 2:
+                        item['value'] = raw[0]*65536 + raw[1]
+                        if kind == 'minutes32':
+                            item['unit'] = 'minutes'
+                    elif kind == 'volts':
+                        item['value'] = round(raw[0]/100, 2)
+                        item['unit'] = 'V'
+                    elif kind in ('psig','fahrenheit'):
+                        item['value'] = round(raw[0]/16, 2)
+                        item['unit'] = 'PSIG' if kind == 'psig' else 'degF'
+                    elif kind == 'bits':
+                        item['value'] = f'0x{raw[0]:04X}'
+                        item['active_bits'] = [i for i in range(16) if raw[0] & (1<<i)]
+                    else:
+                        item['value'] = raw[0]
+                values.append(item)
+            output['groups'][group] = values
+    except Exception as exc:
+        output['error'] = f'{type(exc).__name__}: {exc}'
+    finally:
+        with read_lock:
             client.close()
     return output
 
@@ -209,28 +282,29 @@ def read_vfd_scan():
         'end': end,
         'values': [],
     }
-    with read_lock:
-        client = ModbusTcpClient(host=COMPRESSOR_IP, port=MODBUS_PORT, timeout=2, retries=0)
-        try:
+    client = ModbusTcpClient(host=COMPRESSOR_IP, port=MODBUS_PORT, timeout=2, retries=0)
+    try:
+        with read_lock:
             if not client.connect():
                 output['error'] = 'TCP connection failed'
                 return output
-            output['connected'] = True
-            for documented_address in range(start, end + 1):
-                item = {'documented_address': documented_address, 'wire_address': documented_address - 1, 'raw': None}
-                try:
-                    response = client.read_input_registers(
-                        address=documented_address - 1, count=1, device_id=DEVICE_ID)
-                    if response.isError():
-                        item['error'] = str(response)
-                    else:
-                        item['raw'] = int(response.registers[0])
-                except Exception as exc:
-                    item['error'] = f'{type(exc).__name__}: {exc}'
-                output['values'].append(item)
-        except Exception as exc:
-            output['error'] = f'{type(exc).__name__}: {exc}'
-        finally:
+        output['connected'] = True
+        raw_by_register = _read_input_ranges(
+            client,
+            [(documented_address, 1) for documented_address in range(start, end + 1)],
+        )
+        for documented_address in range(start, end + 1):
+            item = {'documented_address': documented_address, 'wire_address': documented_address - 1, 'raw': None}
+            raw, error = raw_by_register.get(documented_address, (None, 'No read result'))
+            if error:
+                item['error'] = error
+            elif raw:
+                item['raw'] = int(raw[0])
+            output['values'].append(item)
+    except Exception as exc:
+        output['error'] = f'{type(exc).__name__}: {exc}'
+    finally:
+        with read_lock:
             client.close()
     output['rpm_candidates'] = [
         item for item in output['values']
@@ -254,6 +328,63 @@ def read_vfd_scan():
         )
     ]
     return output
+
+
+_SCAN_LOCK = threading.Lock()
+_SCAN_JOBS: dict[str, dict[str, object]] = {}
+
+
+def _run_scan_job(job_id: str, scan_function) -> None:
+    with _SCAN_LOCK:
+        job = _SCAN_JOBS[job_id]
+        job['status'] = 'running'
+    try:
+        result = scan_function()
+    except Exception as exc:
+        with _SCAN_LOCK:
+            job['status'] = 'failed'
+            job['error'] = f'{type(exc).__name__}: {exc}'
+        return
+    with _SCAN_LOCK:
+        job['status'] = 'completed'
+        job['result'] = result
+
+
+def _start_scan_job(kind: str, scan_function) -> dict[str, object]:
+    with _SCAN_LOCK:
+        for job in _SCAN_JOBS.values():
+            if job.get('status') in {'pending', 'running'}:
+                return dict(job)
+        job_id = uuid.uuid4().hex
+        job = {
+            'job_id': job_id,
+            'kind': kind,
+            'status': 'pending',
+            'started_at': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+        }
+        _SCAN_JOBS[job_id] = job
+        for old_id in list(_SCAN_JOBS)[:-8]:
+            if _SCAN_JOBS[old_id].get('status') in {'completed', 'failed'}:
+                del _SCAN_JOBS[old_id]
+    threading.Thread(
+        target=_run_scan_job,
+        args=(job_id, scan_function),
+        name=f'sullairlink-scan-{kind}',
+        daemon=True,
+    ).start()
+    return dict(job)
+
+
+def scan_job_payload(kind: str, job_id: str | None = None) -> dict[str, object]:
+    if not job_id:
+        function = read_vfd_scan if kind == 'vfd' else read_extended
+        return _start_scan_job(kind, function)
+    with _SCAN_LOCK:
+        job = _SCAN_JOBS.get(job_id)
+        if job is None or job.get('kind') != kind:
+            return {'job_id': job_id, 'kind': kind, 'status': 'not_found'}
+        return dict(job)
+
 
 HTML = r'''<!doctype html>
 <html lang="en">
@@ -304,7 +435,16 @@ async function scanExtended() {
  try {
   const response=await fetch('/api/extended',{cache:'no-store'});
   if(!response.ok)throw Error('HTTP '+response.status);
-  const data=await response.json();root.replaceChildren();
+   let data=await response.json();
+   while(data.status==='pending'||data.status==='running') {
+    await new Promise(resolve=>setTimeout(resolve,500));
+    const poll=await fetch('/api/extended?job='+encodeURIComponent(data.job_id),{cache:'no-store'});
+    if(!poll.ok)throw Error('HTTP '+poll.status);
+    data=await poll.json();
+   }
+   if(data.status==='failed')throw Error(data.error||'Scan failed');
+   if(data.status==='completed')data=data.result||{};
+   root.replaceChildren();
   for(const [name,items] of Object.entries(data.groups||{})) {
    const h=document.createElement('h2');h.textContent=name;root.appendChild(h);
    const grid=document.createElement('section');grid.className='grid';root.appendChild(grid);
@@ -668,6 +808,18 @@ def _legacy_read_compressor():
     return result
 
 
+@lru_cache(maxsize=3)
+def _value_labels(register_key: str) -> dict[int, dict]:
+    return {
+        int(label['raw_value']): label
+        for label in DATABASE.value_labels_for_register(register_key=register_key)
+    }
+
+
+def _value_label(register_key: str, raw_value: int):
+    return _value_labels(register_key).get(int(raw_value))
+
+
 def read_compressor():
     """Return the background collector snapshot for the HTTP API."""
 
@@ -676,10 +828,7 @@ def read_compressor():
         item = snapshot.get('values', {}).get(register_key)
         if not item or item.get('raw') is None:
             continue
-        label = DATABASE.lookup_value_label(
-            register_key=register_key,
-            raw_value=int(item['raw']),
-        )
+        label = _value_label(register_key, int(item['raw']))
         if label:
             decoded = dict(item.get('decoded') or {})
             decoded['label'] = label['label']
@@ -689,6 +838,7 @@ def read_compressor():
     return snapshot
 
 
+@lru_cache(maxsize=1)
 def register_library_payload():
     """Return the complete local catalog without contacting the compressor."""
 
@@ -834,11 +984,13 @@ def settings_payload():
             'size_bytes': database_path.stat().st_size if database_path.exists() else 0,
             'tables': DATABASE.table_counts(),
         },
-        'retention_days': 365,
+        'retention_days': int(COLLECTOR.collection_settings()['history_retention_days']),
         'limits': {
             'fast_interval_seconds': {'min': 1, 'max': 60},
             'counter_interval_seconds': {'min': 10, 'max': 3600},
             'timeout_seconds': {'min': 0.5, 'max': 10},
+            'history_interval_seconds': {'min': 10, 'max': 3600},
+            'history_retention_days': {'min': 1, 'max': 3650},
         },
     }
 
@@ -863,6 +1015,28 @@ def purge_history_payload(retention_days: int) -> dict:
 class Handler(BaseHTTPRequestHandler):
     """Serve dashboard HTML and the read-only JSON measurement endpoint."""
 
+    protocol_version = 'HTTP/1.1'
+
+    def _send_payload(self, payload: bytes, content_type: str, *, cache_control: str = 'no-store') -> None:
+        encoded = payload
+        compressed = False
+        if (
+            len(payload) >= 512
+            and ('gzip' in self.headers.get('Accept-Encoding', '').lower())
+            and (content_type.startswith('application/json') or content_type.startswith('text/'))
+        ):
+            encoded = gzip.compress(payload, compresslevel=6, mtime=0)
+            compressed = True
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(encoded)))
+        self.send_header('Cache-Control', cache_control)
+        if compressed:
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
+        self.end_headers()
+        self.wfile.write(encoded)
+
     def do_GET(self):
         try:
             parsed = urlparse(self.path)
@@ -880,10 +1054,12 @@ class Handler(BaseHTTPRequestHandler):
                 payload = json.dumps(read_compressor()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/extended':
-                payload = json.dumps(read_extended()).encode('utf-8')
+                job = parse_qs(parsed.query).get('job', [''])[0] or None
+                payload = json.dumps(scan_job_payload('extended', job)).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/vfd-scan':
-                payload = json.dumps(read_vfd_scan()).encode('utf-8')
+                job = parse_qs(parsed.query).get('job', [''])[0] or None
+                payload = json.dumps(scan_job_payload('vfd', job)).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/registers':
                 payload = json.dumps(register_library_payload()).encode('utf-8')
@@ -912,12 +1088,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404, 'Not Found')
                 return
 
-            self.send_response(200)
-            self.send_header('Content-Type', content_type)
-            self.send_header('Content-Length', str(len(payload)))
-            self.send_header('Cache-Control', 'no-store')
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send_payload(
+                payload,
+                content_type,
+                cache_control='public, max-age=31536000, immutable'
+                if path.startswith('/assets/') else 'no-store',
+            )
         except Exception as error:
             print(f'[HTTP ERROR] {type(error).__name__}: {error}', flush=True)
             try:
@@ -930,7 +1106,11 @@ class Handler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             length = int(self.headers.get('Content-Length', '0'))
             body = json.loads(self.rfile.read(length) or b'{}')
-            if parsed.path == '/api/logging':
+            if parsed.path == '/api/vfd-scan':
+                payload = json.dumps(scan_job_payload('vfd')).encode('utf-8')
+            elif parsed.path == '/api/extended':
+                payload = json.dumps(scan_job_payload('extended')).encode('utf-8')
+            elif parsed.path == '/api/logging':
                 enabled = body.get('enabled')
                 if not isinstance(enabled, bool):
                     self.send_error(400, 'enabled must be boolean')
@@ -943,6 +1123,8 @@ class Handler(BaseHTTPRequestHandler):
                     fast_interval_seconds=settings.get('fast_interval_seconds'),
                     counter_interval_seconds=settings.get('counter_interval_seconds'),
                     timeout_seconds=settings.get('timeout_seconds'),
+                    history_interval_seconds=settings.get('history_interval_seconds'),
+                    history_retention_days=settings.get('history_retention_days'),
                 )
                 if isinstance(settings.get('recording_enabled'), bool):
                     COLLECTOR.set_recording_enabled(settings['recording_enabled'])
@@ -961,12 +1143,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_error(404, 'Not Found')
                 return
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.send_header('Content-Length', str(len(payload)))
-            self.send_header('Cache-Control', 'no-store')
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send_payload(payload, 'application/json; charset=utf-8')
         except Exception as error:
             print(f'[HTTP ERROR] {type(error).__name__}: {error}', flush=True)
             try:

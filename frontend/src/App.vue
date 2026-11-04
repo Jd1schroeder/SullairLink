@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, type Catalog, type Observation, type RegisterDefinition, type Snapshot } from './api'
-import TrendChart from './components/TrendChart.vue'
 import VsdStatus from './components/VsdStatus.vue'
 import OperatorTerminology from './components/OperatorTerminology.vue'
+
+const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
 type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'diagnostics' | 'identity' | 'settings'
 const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'diagnostics', 'identity', 'settings']
@@ -38,7 +39,9 @@ const operatorLabels = ref<Record<string, string>>({
 })
 let liveTimer: number | undefined
 let liveRequestActive = false
-const LIVE_REFRESH_MS = 1000
+const LIVE_REFRESH_MS = 5000
+let metadataLoaded = false
+let refreshActive = false
 
 const pageInfo: Record<View, [string, string]> = {
   overview: ['Overview', 'Live operating condition and recent activity'],
@@ -102,21 +105,30 @@ function counter(key: string) {
 }
 function escapeHtml(value: unknown) { return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)) }
 async function refresh() {
+  if (refreshActive) return
+  refreshActive = true
   loading.value = true; dataError.value = ''
   try {
-    snapshot.value = await api<Snapshot>('/api/read')
-    catalog.value = await api<Catalog>('/api/registers')
-    diagnostics.value = await api<Record<string, any>>('/api/diagnostics')
-    const available = await api<{ registers: Record<string, number> }>('/api/history-available')
-    historyCounts.value = available.registers || {}
-    settings.value = await api<Record<string, any>>('/api/settings')
-    const labels = await api<{ labels: Record<string, string> }>('/api/operator-labels')
-    operatorLabels.value = { ...operatorLabels.value, ...(labels.labels || {}) }
-    const terminology = await api<{ labels: Record<string, string> }>('/api/operator-labels')
-    operatorLabels.value = { ...operatorLabels.value, ...(terminology.labels || {}) }
+    const snapshotPromise = api<Snapshot>('/api/read')
+    const diagnosticsPromise = api<Record<string, any>>('/api/diagnostics')
+    snapshot.value = await snapshotPromise
+    diagnostics.value = await diagnosticsPromise
+    if (!metadataLoaded) {
+      const [catalogResult, available, settingsResult, labels] = await Promise.all([
+        api<Catalog>('/api/registers'),
+        api<{ registers: Record<string, number> }>('/api/history-available'),
+        api<Record<string, any>>('/api/settings'),
+        api<{ labels: Record<string, string> }>('/api/operator-labels'),
+      ])
+      catalog.value = catalogResult
+      historyCounts.value = available.registers || {}
+      settings.value = settingsResult
+      operatorLabels.value = { ...operatorLabels.value, ...(labels.labels || {}) }
+      metadataLoaded = true
+    }
     if (!trendKey.value) trendKey.value = ['package_discharge_pressure', 'sump_pressure', 'vfd_motor_current', 'package_power'].find((key) => trendDefinitions.value.some((x) => x.key === key)) || trendDefinitions.value[0]?.key || ''
     if (view.value === 'trends') await loadHistory()
-  } catch (error) { dataError.value = String(error) } finally { loading.value = false }
+  } catch (error) { dataError.value = String(error) } finally { loading.value = false; refreshActive = false }
 }
 async function refreshLiveSnapshot() {
   if (liveRequestActive) return

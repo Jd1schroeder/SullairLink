@@ -38,6 +38,15 @@ class FakeModbusClient:
         pass
 
 
+class FullBatchModbusClient(FakeModbusClient):
+    calls = []
+    connected = True
+
+    def read_input_registers(self, address, count, device_id):
+        self.calls.append((address, count, device_id))
+        return FakeResponse([0] * count)
+
+
 class CollectorTests(unittest.TestCase):
     @contextmanager
     def database_fixture(self):
@@ -59,6 +68,7 @@ class CollectorTests(unittest.TestCase):
                 config=CollectorConfig(
                     fast_interval_seconds=999,
                     counter_interval_seconds=999,
+                    history_interval_seconds=0,
                 ),
                 client_factory=FakeModbusClient,
             )
@@ -78,8 +88,8 @@ class CollectorTests(unittest.TestCase):
             counts = database.table_counts()
             self.assertEqual(counts['poll_runs'], 2)
             self.assertEqual(counts['register_observations'], 38)
-            self.assertEqual(FakeModbusClient.calls[0], (53002, 1, 1))
-            self.assertEqual(FakeModbusClient.calls[-1], (50003, 2, 1))
+            self.assertIn((53002, 1, 1), FakeModbusClient.calls)
+            self.assertIn((50003, 2, 1), FakeModbusClient.calls)
 
             collector.set_recording_enabled(False)
             before = database.table_counts()
@@ -92,6 +102,23 @@ class CollectorTests(unittest.TestCase):
             collector.set_recording_enabled(True)
             collector._collect_fast()
             self.assertEqual(database.table_counts()['poll_runs'], before['poll_runs'] + 1)
+
+    def test_fast_poll_batches_contiguous_input_ranges(self):
+        with self.database_fixture() as directory:
+            FullBatchModbusClient.calls = []
+            database = SullairDatabase(directory / 'sullairlink.sqlite3')
+            collector = PollingCollector(
+                database,
+                config=CollectorConfig(history_interval_seconds=0),
+                client_factory=FullBatchModbusClient,
+            )
+            collector.prepare_storage()
+            collector._collect_fast()
+
+            self.assertEqual(FullBatchModbusClient.calls, [
+                (30006, 30, 1),
+                (53002, 103, 1),
+            ])
 
 
 if __name__ == '__main__':

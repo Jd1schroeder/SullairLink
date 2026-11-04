@@ -6,8 +6,8 @@ export default defineConfig({
   plugins: [vue()],
   build: {
     outDir: resolve(__dirname, '../src/sullairlink/web/dist'),
-    // Keep prior hashed assets available while an already-running Python
-    // server finishes serving its startup-cached index.html.
-    emptyOutDir: false,
+    // Hashed assets are served with immutable caching; remove obsolete chunks
+    // so repeated builds do not grow the packaged dashboard indefinitely.
+    emptyOutDir: true,
   },
 })

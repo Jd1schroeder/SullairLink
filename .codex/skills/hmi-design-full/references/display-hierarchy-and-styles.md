@@ -26,7 +26,7 @@ When designing HMI display systems, structure displays in a 4-level hierarchy an
 
 **Design Pattern:**
 ```
-┌─────────────────────────────────────────────────────┐
+┌──────────────────────────────────────────────────────┐
 │                  PLANT OVERVIEW                      │
 ├──────────┬──────────┬──────────┬─────────────────────┤
 │ Area A   │ Area B   │ Area C   │ Utilities / KPIs    │
@@ -55,7 +55,7 @@ When designing HMI display systems, structure displays in a 4-level hierarchy an
 
 **Design Pattern:**
 ```
-┌─────────────────────────────────────────────────────┐
+┌──────────────────────────────────────────────────────┐
 │              BOILER HOUSE OPERATIONS                 │
 ├────────────┬────────────┬────────────┬───────────────┤
 │ Boiler 1   │ Boiler 2   │ Boiler 3   │ Common        │
@@ -195,10 +195,10 @@ Level 1 (Overview) ←→ Level 2 (Operating)
 - Yoking: clicking an item can simultaneously update multiple screens/panels
 
 ### Click Budget:
-| Destination | Max Clicks |
-|-------------|-----------|
-| Any critical display | 1-2 |
-| Any non-critical display | 3 |
-| Alarm summary | 1 (always) |
-| System diagnostics | 1-2 |
+| Destination              | Max Clicks |
+|--------------------------|------------|
+| Any critical display     | 1-2        |
+| Any non-critical display | 3          |
+| Alarm summary            | 1 (always) |
+| System diagnostics       | 1-2        |
 

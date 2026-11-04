@@ -21,12 +21,12 @@ When designing alarm presentation and management in HMI displays, follow these r
 
 ### Alarm State Indicators
 
-| State | Visual Treatment |
-|-------|-----------------|
-| Unacknowledged alarm | BLINKING indicator (draws immediate attention) |
-| Acknowledged, still active | STEADY indicator in alarm color |
-| Returned to normal, unacknowledged | Blinking or distinct visual state |
-| Cleared (acknowledged + returned to normal) | No alarm indication |
+| State                                       | Visual Treatment                               |
+|---------------------------------------------|------------------------------------------------|
+| Unacknowledged alarm                        | BLINKING indicator (draws immediate attention) |
+| Acknowledged, still active                  | STEADY indicator in alarm color                |
+| Returned to normal, unacknowledged          | Blinking or distinct visual state              |
+| Cleared (acknowledged + returned to normal) | No alarm indication                            |
 
 ### Alarm Priority Indication
 - Each priority level must have a unique combination of:

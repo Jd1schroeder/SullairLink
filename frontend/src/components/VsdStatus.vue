@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import type { Snapshot } from '../api'
 
 const props = defineProps<{ snapshot: Snapshot; labels?: Record<string, string> }>()
 const scanLoading = ref(false)
 const scanError = ref('')
-const scanResult = ref<{ connected?: boolean; start?: number; end?: number; rpm_candidates?: Array<{ documented_address: number; raw: number }>; temperature_candidates?: Array<{ documented_address: number; raw: number; possible_fahrenheit?: number | null }>; error?: string } | null>(null)
+type ScanResult = { connected?: boolean; start?: number; end?: number; rpm_candidates?: Array<{ documented_address: number; raw: number }>; temperature_candidates?: Array<{ documented_address: number; raw: number; possible_fahrenheit?: number | null }>; error?: string }
+type ScanJob = { job_id?: string; status?: string; error?: string; result?: ScanResult }
+const scanResult = ref<ScanResult | null>(null)
+let pollTimer: number | undefined
 
 const metrics = [
   ['Motor speed', 'vfd_motor_speed', 'STS register 53089'],
@@ -37,16 +40,28 @@ async function scanVsdRange() {
   scanLoading.value = true
   scanError.value = ''
   try {
-    const response = await fetch('/api/vfd-scan', { cache: 'no-store' })
+    const response = await fetch('/api/vfd-scan', { method: 'POST', cache: 'no-store' })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    scanResult.value = await response.json()
-    if (scanResult.value?.error) scanError.value = scanResult.value.error
+    let job = await response.json() as ScanJob
+    while (job.status === 'pending' || job.status === 'running') {
+      await new Promise<void>((resolve) => { pollTimer = window.setTimeout(resolve, 500) })
+      if (!job.job_id) break
+      const statusResponse = await fetch(`/api/vfd-scan?job=${encodeURIComponent(job.job_id)}`, { cache: 'no-store' })
+      if (!statusResponse.ok) throw new Error(`HTTP ${statusResponse.status}`)
+      job = await statusResponse.json() as ScanJob
+    }
+    if (job.status === 'completed') scanResult.value = job.result || null
+    if (job.error) scanError.value = job.error
   } catch (error) {
     scanError.value = String(error)
   } finally {
     scanLoading.value = false
   }
 }
+
+onBeforeUnmount(() => {
+  if (pollTimer !== undefined) window.clearTimeout(pollTimer)
+})
 </script>
 
 <template>

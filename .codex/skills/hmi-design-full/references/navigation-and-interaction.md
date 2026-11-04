@@ -13,14 +13,14 @@ When designing HMI navigation and user interaction patterns, follow these rules.
 
 ### Performance Targets
 
-| Action | Maximum |
-|--------|---------|
-| Reach any critical display | 1-2 clicks |
-| Reach any non-critical display | 3 clicks |
-| Open alarm summary | 1 click from ANY display |
-| Open system diagnostics | 1-2 clicks |
-| Switch operators/login | 5 seconds |
-| Display fully loaded with live data | 3-5 seconds |
+| Action                              | Maximum                  |
+|-------------------------------------|--------------------------|
+| Reach any critical display          | 1-2 clicks               |
+| Reach any non-critical display      | 3 clicks                 |
+| Open alarm summary                  | 1 click from ANY display |
+| Open system diagnostics             | 1-2 clicks               |
+| Switch operators/login              | 5 seconds                |
+| Display fully loaded with live data | 3-5 seconds              |
 
 ### Navigation Design Types
 
@@ -46,19 +46,19 @@ When designing HMI navigation and user interaction patterns, follow these rules.
 
 Provide a mix of these methods:
 
-| Method | Description |
-|--------|-------------|
-| Embedded hyperlinks | Click equipment/areas on the display to drill down |
+| Method               | Description                                                          |
+|----------------------|----------------------------------------------------------------------|
+| Embedded hyperlinks  | Click equipment/areas on the display to drill down                   |
 | Display symbol links | Graphic symbols that are navigation targets (distinct visual coding) |
-| Menus | Pull-down or flat menus for display selection |
-| Trees | Folder-tree style navigation panel |
-| Tabs | Tab bar for peer-level display switching |
-| Toolbars/Ribbons | Persistent navigation buttons |
-| Context menus | Right-click menus on equipment/areas |
-| Keyboard shortcuts | Function keys or custom key mappings |
-| Buttons | Dedicated navigation buttons on displays |
-| Yoking | Single action updates multiple screens/panels simultaneously |
-| Show/hide | Toggle detailed information visibility without navigating away |
+| Menus                | Pull-down or flat menus for display selection                        |
+| Trees                | Folder-tree style navigation panel                                   |
+| Tabs                 | Tab bar for peer-level display switching                             |
+| Toolbars/Ribbons     | Persistent navigation buttons                                        |
+| Context menus        | Right-click menus on equipment/areas                                 |
+| Keyboard shortcuts   | Function keys or custom key mappings                                 |
+| Buttons              | Dedicated navigation buttons on displays                             |
+| Yoking               | Single action updates multiple screens/panels simultaneously         |
+| Show/hide            | Toggle detailed information visibility without navigating away       |
 
 ### Visual Coding for Navigation
 
@@ -101,24 +101,24 @@ Apply consistently across ALL displays:
 
 ### Number Display and Entry
 
-| Rule | Example |
-|------|---------|
-| Suppress leading zeros on whole numbers | `42` not `042` |
-| Show leading zero between -1 and 1 | `0.5` not `.5` |
-| Always show engineering units | `42.3 PSI` |
-| Match decimal precision to measurement accuracy | See range table below |
-| Present in directly usable form | Never require operator to convert units |
-| Right-align numeric columns | For easy scanning |
-| Avoid rapid decimal point shifting | Suppress auto-rescaling jitter |
+| Rule                                            | Example                                 |
+|-------------------------------------------------|-----------------------------------------|
+| Suppress leading zeros on whole numbers         | `42` not `042`                          |
+| Show leading zero between -1 and 1              | `0.5` not `.5`                          |
+| Always show engineering units                   | `42.3 PSI`                              |
+| Match decimal precision to measurement accuracy | See range table below                   |
+| Present in directly usable form                 | Never require operator to convert units |
+| Right-align numeric columns                     | For easy scanning                       |
+| Avoid rapid decimal point shifting              | Suppress auto-rescaling jitter          |
 
 **Decimal Formatting by Range:**
 
 | Engineering Range | Format |
 |-------------------|--------|
-| 100 - 9999 | XXXX |
-| 10 - 99.99 | XX.X |
-| 1 - 9.999 | X.XX |
-| 0 - 0.999 | X.XXX |
+| 100 - 9999        | XXXX   |
+| 10 - 99.99        | XX.X   |
+| 1 - 9.999         | X.XX   |
+| 0 - 0.999         | X.XXX  |
 
 ### Command Entry (Process-Affecting Actions)
 
@@ -169,13 +169,13 @@ Apply consistently across ALL displays:
 
 ### Role-Based Access Patterns
 
-| User Type | Typical Access |
-|-----------|---------------|
-| Operator | Full monitoring, process control within scope |
-| Maintenance | Monitoring + diagnostic views + forced value capability |
-| Engineer | Full monitoring + configuration changes |
-| Administrator | User management, security settings |
-| Management | Read-only monitoring, KPI dashboards |
+| User Type     | Typical Access                                          |
+|---------------|---------------------------------------------------------|
+| Operator      | Full monitoring, process control within scope           |
+| Maintenance   | Monitoring + diagnostic views + forced value capability |
+| Engineer      | Full monitoring + configuration changes                 |
+| Administrator | User management, security settings                      |
+| Management    | Read-only monitoring, KPI dashboards                    |
 
 ### Security Features to Implement
 - Temporary privilege elevation (log-over without full logout)

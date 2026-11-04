@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import threading
 import time
 from typing import Callable, Any
@@ -15,8 +15,8 @@ from sullairlink.registers.catalog import get_register
 from sullairlink.storage.database import RegisterObservation, SullairDatabase, utc_now
 
 
-# Shared with on-demand dashboard reads so only one Modbus transaction stream
-# can use the controller at a time.
+# Shared with on-demand dashboard reads so only one Modbus transaction at a
+# time uses the controller, while long scans can yield between requests.
 modbus_lock = threading.Lock()
 
 
@@ -73,6 +73,8 @@ class CollectorConfig:
     fast_interval_seconds: float = 5.0
     counter_interval_seconds: float = 60.0
     timeout_seconds: float = 2.0
+    history_interval_seconds: float = 300.0
+    history_retention_days: int = 365
 
 
 class PollingCollector:
@@ -93,11 +95,17 @@ class PollingCollector:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._snapshot_lock = threading.RLock()
+        self._poll_client: Any | None = None
         self._runtime_settings = {
             "fast_interval_seconds": float(self.config.fast_interval_seconds),
             "counter_interval_seconds": float(self.config.counter_interval_seconds),
             "timeout_seconds": float(self.config.timeout_seconds),
+            "history_interval_seconds": float(self.config.history_interval_seconds),
+            "history_retention_days": int(self.config.history_retention_days),
         }
+        self._last_history_recorded_at: dict[str, float] = {}
+        self._last_history_connection_state: dict[str, bool] = {}
+        self._last_retention_purge_at = 0.0
         self._snapshot: dict[str, Any] = {
             "connected": False,
             "time": utc_now(),
@@ -108,6 +116,7 @@ class PollingCollector:
                 "recording_enabled": True,
                 "fast_interval_seconds": self.config.fast_interval_seconds,
                 "counter_interval_seconds": self.config.counter_interval_seconds,
+                "history_interval_seconds": self.config.history_interval_seconds,
             },
         }
 
@@ -138,6 +147,8 @@ class PollingCollector:
         self._stop_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout)
+        with modbus_lock:
+            self._reset_client()
         with self._snapshot_lock:
             self._snapshot["collector"]["running"] = False
 
@@ -153,7 +164,7 @@ class PollingCollector:
             self._snapshot["collector"]["recording_enabled"] = enabled
         return enabled
 
-    def collection_settings(self) -> dict[str, float | bool]:
+    def collection_settings(self) -> dict[str, float | int | bool]:
         """Return safe runtime collection settings for the local dashboard."""
 
         with self._snapshot_lock:
@@ -164,7 +175,9 @@ class PollingCollector:
 
     def set_collection_settings(self, *, fast_interval_seconds: float | None = None,
                                 counter_interval_seconds: float | None = None,
-                                timeout_seconds: float | None = None) -> dict[str, float | bool]:
+                                timeout_seconds: float | None = None,
+                                history_interval_seconds: float | None = None,
+                                history_retention_days: int | None = None) -> dict[str, float | int | bool]:
         """Update bounded runtime settings without changing controller configuration."""
 
         with self._snapshot_lock:
@@ -174,6 +187,14 @@ class PollingCollector:
                 self._runtime_settings["counter_interval_seconds"] = min(3600.0, max(10.0, float(counter_interval_seconds)))
             if timeout_seconds is not None:
                 self._runtime_settings["timeout_seconds"] = min(10.0, max(0.5, float(timeout_seconds)))
+            if history_interval_seconds is not None:
+                self._runtime_settings["history_interval_seconds"] = min(
+                    3600.0, max(10.0, float(history_interval_seconds))
+                )
+            if history_retention_days is not None:
+                self._runtime_settings["history_retention_days"] = min(
+                    3650, max(1, int(history_retention_days))
+                )
             self._snapshot["collector"].update(self._runtime_settings)
         return self.collection_settings()
 
@@ -193,12 +214,27 @@ class PollingCollector:
             self._stop_event.wait(wait_seconds)
 
     def _client(self):
-        return self.client_factory(
-            host=self.config.host,
-            port=self.config.port,
-            timeout=float(self.collection_settings()["timeout_seconds"]),
-            retries=0,
-        )
+        if self._poll_client is None:
+            self._poll_client = self.client_factory(
+                host=self.config.host,
+                port=self.config.port,
+                timeout=float(self.collection_settings()["timeout_seconds"]),
+                retries=0,
+            )
+        return self._poll_client
+
+    def _connect_client(self, client: Any) -> bool:
+        if bool(getattr(client, "connected", False)):
+            return True
+        return bool(client.connect())
+
+    def _reset_client(self) -> None:
+        if self._poll_client is None:
+            return
+        try:
+            self._poll_client.close()
+        finally:
+            self._poll_client = None
 
     def _collect_fast(self) -> None:
         results: dict[str, dict[str, Any]] = {}
@@ -209,18 +245,17 @@ class PollingCollector:
         with modbus_lock:
             client = self._client()
             try:
-                if not client.connect():
+                if not self._connect_client(client):
                     poll_error = "TCP connection failed"
+                    self._reset_client()
                 else:
                     connected = True
-                    for dashboard_key, register_key in LIVE_FIELDS:
-                        result, observation = self._read_one(client, register_key)
-                        results[dashboard_key] = result
-                        observations.append(observation)
+                    results, observations = self._read_fields_batched(
+                        client, LIVE_FIELDS, counter=False
+                    )
             except Exception as exc:
                 poll_error = f"{type(exc).__name__}: {exc}"
-            finally:
-                client.close()
+                self._reset_client()
         self._record_and_update(
             poll_group="fast",
             started=started,
@@ -239,18 +274,17 @@ class PollingCollector:
         with modbus_lock:
             client = self._client()
             try:
-                if not client.connect():
+                if not self._connect_client(client):
                     poll_error = "TCP connection failed"
+                    self._reset_client()
                 else:
                     connected = True
-                    for dashboard_key, register_key in COUNTER_FIELDS:
-                        result, observation = self._read_counter(client, register_key)
-                        results[dashboard_key] = result
-                        observations.append(observation)
+                    results, observations = self._read_fields_batched(
+                        client, COUNTER_FIELDS, counter=True
+                    )
             except Exception as exc:
                 poll_error = f"{type(exc).__name__}: {exc}"
-            finally:
-                client.close()
+                self._reset_client()
 
         run = results.get("run_hours", {}).get("raw")
         loaded = results.get("loaded_hours", {}).get("raw")
@@ -276,6 +310,81 @@ class PollingCollector:
             counters=results,
         )
 
+    def _read_fields_batched(self, client: Any, fields, *, counter: bool):
+        """Read compatible input-register fields in bounded contiguous batches.
+
+        The controller is treated conservatively: a failed or short batch falls
+        back to the existing one-register reads. This keeps the application
+        read-only and compatible with controllers that reject sparse ranges.
+        """
+
+        definitions = [
+            (dashboard_key, register_key, get_register(register_key))
+            for dashboard_key, register_key in fields
+        ]
+        definitions.sort(key=lambda item: item[2].wire_address)
+        batches = []
+        current = []
+        start = end = None
+        for item in definitions:
+            definition = item[2]
+            item_start = definition.wire_address
+            item_end = item_start + definition.width - 1
+            if (
+                current
+                and (
+                    item_end - int(start) + 1 > 120
+                    or definition.function_code != 4
+                )
+            ):
+                batches.append((int(start), int(end), current))
+                current = []
+                start = end = None
+            if not current:
+                start = item_start
+            current.append(item)
+            end = max(int(end or item_end), item_end)
+        if current:
+            batches.append((int(start), int(end), current))
+
+        results: dict[str, dict[str, Any]] = {}
+        observations: list[RegisterObservation] = []
+        for batch_start, batch_end, batch in batches:
+            count = batch_end - batch_start + 1
+            started = time.perf_counter()
+            try:
+                response = client.read_input_registers(
+                    address=batch_start,
+                    count=count,
+                    device_id=self.config.device_id,
+                )
+                raw_words = list(response.registers) if not response.isError() else []
+                if response.isError() or len(raw_words) < count:
+                    raise ValueError("batch read returned an error or short response")
+                response_ms = int((time.perf_counter() - started) * 1000)
+                for dashboard_key, register_key, definition in batch:
+                    offset = definition.wire_address - batch_start
+                    words = raw_words[offset:offset + definition.width]
+                    if counter:
+                        result, observation = self._decode_counter(
+                            definition, words, response_ms
+                        )
+                    else:
+                        result, observation = self._decode_live(
+                            definition, words, response_ms
+                        )
+                    results[dashboard_key] = result
+                    observations.append(observation)
+            except Exception:
+                for dashboard_key, register_key, _definition in batch:
+                    if counter:
+                        result, observation = self._read_counter(client, register_key)
+                    else:
+                        result, observation = self._read_one(client, register_key)
+                    results[dashboard_key] = result
+                    observations.append(observation)
+        return results, observations
+
     def _read_one(self, client: Any, register_key: str):
         definition = get_register(register_key)
         started = time.perf_counter()
@@ -293,27 +402,7 @@ class PollingCollector:
                     RegisterObservation(register_key=register_key, unit=definition.unit, status="error", error_text=error, response_ms=response_ms),
                 )
             raw_words = list(response.registers)
-            decoded = definition.decode(raw_words)
-            value = raw_words[0] if isinstance(decoded, dict) else decoded
-            result = {
-                "register": definition.address,
-                "value": value,
-                "unit": definition.unit or "",
-                "verified": definition.scale != 1.0,
-                "raw": raw_words[0] if definition.width == 1 else raw_words,
-            }
-            if isinstance(decoded, dict):
-                result["decoded"] = decoded
-            observation = RegisterObservation(
-                register_key=register_key,
-                raw_words=tuple(raw_words),
-                decoded_numeric=decoded if isinstance(decoded, (int, float)) else None,
-                decoded_text=decoded.get("label") if isinstance(decoded, dict) else None,
-                decoded_json=decoded if isinstance(decoded, dict) else None,
-                unit=definition.unit,
-                response_ms=response_ms,
-            )
-            return result, observation
+            return self._decode_live(definition, raw_words, response_ms, register_key)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
             return (
@@ -338,35 +427,63 @@ class PollingCollector:
                     RegisterObservation(register_key=register_key, unit=definition.unit, status="error", error_text=error, response_ms=response_ms),
                 )
             raw_words = list(response.registers)
-            total = definition.decode(raw_words)
-            if definition.unit == "minutes":
-                display_value = f"{total // 60:,}:{total % 60:02d}"
-                note = "Hours:minutes - controller counter"
-            else:
-                display_value = f"{total:,}"
-                note = "Controller counter"
-            result = {
-                "register": definition.address,
-                "value": display_value,
-                "unit": "",
-                "verified": True,
-                "raw": total,
-                "raw_words": raw_words,
-                "note": note,
-            }
-            return result, RegisterObservation(
-                register_key=register_key,
-                raw_words=tuple(raw_words),
-                decoded_numeric=total,
-                unit=definition.unit,
-                response_ms=response_ms,
-            )
+            return self._decode_counter(definition, raw_words, response_ms, register_key)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
             return (
                 {"register": definition.address, "value": None, "unit": "", "verified": True, "error": error},
                 RegisterObservation(register_key=register_key, unit=definition.unit, status="error", error_text=error),
             )
+
+    def _decode_live(self, definition, raw_words, response_ms: int, register_key: str | None = None):
+        register_key = register_key or definition.key
+        decoded = definition.decode(raw_words)
+        value = raw_words[0] if isinstance(decoded, dict) else decoded
+        result = {
+            "register": definition.address,
+            "value": value,
+            "unit": definition.unit or "",
+            "verified": definition.scale != 1.0,
+            "raw": raw_words[0] if definition.width == 1 else raw_words,
+        }
+        if isinstance(decoded, dict):
+            result["decoded"] = decoded
+        observation = RegisterObservation(
+            register_key=register_key,
+            raw_words=tuple(raw_words),
+            decoded_numeric=decoded if isinstance(decoded, (int, float)) else None,
+            decoded_text=decoded.get("label") if isinstance(decoded, dict) else None,
+            decoded_json=decoded if isinstance(decoded, dict) else None,
+            unit=definition.unit,
+            response_ms=response_ms,
+        )
+        return result, observation
+
+    def _decode_counter(self, definition, raw_words, response_ms: int, register_key: str | None = None):
+        register_key = register_key or definition.key
+        total = definition.decode(raw_words)
+        if definition.unit == "minutes":
+            display_value = f"{total // 60:,}:{total % 60:02d}"
+            note = "Hours:minutes - controller counter"
+        else:
+            display_value = f"{total:,}"
+            note = "Controller counter"
+        result = {
+            "register": definition.address,
+            "value": display_value,
+            "unit": "",
+            "verified": True,
+            "raw": total,
+            "raw_words": raw_words,
+            "note": note,
+        }
+        return result, RegisterObservation(
+            register_key=register_key,
+            raw_words=tuple(raw_words),
+            decoded_numeric=total,
+            unit=definition.unit,
+            response_ms=response_ms,
+        )
 
     def _record_and_update(
         self,
@@ -392,7 +509,7 @@ class PollingCollector:
             self._snapshot["time"] = finished
             self._snapshot["error"] = poll_error
             self._snapshot["last_poll_group"] = poll_group
-        if recording_enabled:
+        if recording_enabled and self._history_is_due(poll_group=poll_group, connected=connected):
             self.database.record_poll(
                 compressor_id=self.compressor_id,
                 catalog_version=self.catalog_version,
@@ -404,6 +521,41 @@ class PollingCollector:
                 finished_at_utc=finished,
                 error_text=poll_error,
             )
+            self._purge_history_if_due()
+
+    def _history_is_due(self, *, poll_group: str, connected: bool) -> bool:
+        """Throttle durable history independently from live display polling."""
+
+        interval = float(self.collection_settings()["history_interval_seconds"])
+        now = time.monotonic()
+        previous = self._last_history_recorded_at.get(poll_group)
+        previous_connection = self._last_history_connection_state.get(poll_group)
+        due = (
+            interval <= 0
+            or previous is None
+            or now - previous >= interval
+            or previous_connection is not None and previous_connection != connected
+        )
+        if due:
+            self._last_history_recorded_at[poll_group] = now
+            self._last_history_connection_state[poll_group] = connected
+        return due
+
+    def _purge_history_if_due(self) -> None:
+        """Keep the local database within the configured retention window."""
+
+        now = time.monotonic()
+        if now - self._last_retention_purge_at < 3600.0:
+            return
+        retention_days = int(self.collection_settings()["history_retention_days"])
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=retention_days)
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        self.database.purge_history_before(
+            compressor_id=self.compressor_id or 0,
+            before_utc=cutoff,
+        )
+        self._last_retention_purge_at = now
 
 
 __all__ = [

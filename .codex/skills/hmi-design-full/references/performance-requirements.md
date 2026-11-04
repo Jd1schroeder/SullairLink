@@ -7,13 +7,13 @@ When specifying or evaluating HMI system performance, apply these requirements.
 ### Call-Up Time
 Time from navigation action to fully-rendered display with live data.
 
-| Display Type | Target | Notes |
-|-------------|--------|-------|
-| Operational displays (L1-L3) | 3-5 seconds | All elements rendered with live data |
-| Faceplates / Popups | 1-2 seconds | Small, focused content |
-| Trend displays | 5-10 seconds acceptable | Large data sets; show graphic first, populate data progressively |
-| Remote access displays | May be slower | Show structure first, data populates as it arrives |
-| Alarm summary | 1 second | Must be near-instant |
+| Display Type                 | Target                  | Notes                                                            |
+|------------------------------|-------------------------|------------------------------------------------------------------|
+| Operational displays (L1-L3) | 3-5 seconds             | All elements rendered with live data                             |
+| Faceplates / Popups          | 1-2 seconds             | Small, focused content                                           |
+| Trend displays               | 5-10 seconds acceptable | Large data sets; show graphic first, populate data progressively |
+| Remote access displays       | May be slower           | Show structure first, data populates as it arrives               |
+| Alarm summary                | 1 second                | Must be near-instant                                             |
 
 **Design strategies to improve call-up time:**
 - Cache frequently-accessed displays
@@ -25,12 +25,12 @@ Time from navigation action to fully-rendered display with live data.
 ### Display Refresh Rate
 How often live data updates on a displayed screen.
 
-| Display Type | Refresh Rate | Rationale |
-|-------------|-------------|-----------|
-| Faceplates / Controller detail | 2-3 seconds | Close monitoring of control loops |
-| Process displays (L2-L3) | 5 seconds | Standard monitoring |
-| Overview displays (L1) | 5 seconds | Trend indicators update to match |
-| Trend charts | 1-5 seconds | Match process dynamics |
+| Display Type                   | Refresh Rate | Rationale                         |
+|--------------------------------|--------------|-----------------------------------|
+| Faceplates / Controller detail | 2-3 seconds  | Close monitoring of control loops |
+| Process displays (L2-L3)       | 5 seconds    | Standard monitoring               |
+| Overview displays (L1)         | 5 seconds    | Trend indicators update to match  |
+| Trend charts                   | 1-5 seconds  | Match process dynamics            |
 
 **Rules:**
 - Refresh rate must match process dynamics — at least 50% of the fastest expected response time
@@ -87,14 +87,14 @@ Time from operator action to visual confirmation on the HMI.
 
 ## Navigation Performance
 
-| Metric | Target |
-|--------|--------|
-| Critical displays | 1-2 clicks |
-| Non-critical displays | 3 clicks max |
-| Alarm summary | 1 click (always) |
-| System diagnostics | 1-2 clicks |
-| Operator switching | 5 seconds |
-| Language change | 5 seconds (if supported) |
+| Metric                | Target                   |
+|-----------------------|--------------------------|
+| Critical displays     | 1-2 clicks               |
+| Non-critical displays | 3 clicks max             |
+| Alarm summary         | 1 click (always)         |
+| System diagnostics    | 1-2 clicks               |
+| Operator switching    | 5 seconds                |
+| Language change       | 5 seconds (if supported) |
 
 ## Stress Testing
 
