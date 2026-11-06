@@ -27,7 +27,7 @@ from sullairlink.registers.catalog import (
 
 
 DEFAULT_DATABASE_PATH = Path("data") / "sullairlink.sqlite3"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def utc_now() -> str:
@@ -248,6 +248,12 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_compressor_time
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_observation
 ON telemetry_outbox(observation_id);
+
+CREATE TABLE IF NOT EXISTS delivery_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS alarm_events (
     id INTEGER PRIMARY KEY,
@@ -670,6 +676,7 @@ class SullairDatabase:
             "poll_runs",
             "register_observations",
             "telemetry_outbox",
+            "delivery_settings",
             "alarm_events",
             "metric_rollups",
         )
@@ -840,6 +847,66 @@ class SullairDatabase:
             )
             if connection.execute("SELECT changes()").fetchone()[0] != 1:
                 raise KeyError(f"Unknown export event: {event_id}")
+            connection.commit()
+
+    def pending_exports(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Return queued or retryable export envelopes in FIFO order."""
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, event_id, compressor_id, payload_json,
+                       captured_at_utc, attempt_count, last_error
+                FROM telemetry_outbox
+                WHERE status IN ('pending', 'failed')
+                ORDER BY queued_at_utc, id
+                LIMIT ?
+                """,
+                (max(1, min(int(limit), 500)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def export_summary(self) -> dict[str, int]:
+        """Return delivery queue counts without exposing payloads or secrets."""
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT status, COUNT(*) AS count FROM telemetry_outbox GROUP BY status"
+            ).fetchall()
+        summary = {"total": 0, "pending": 0, "failed": 0, "sent": 0, "acknowledged": 0}
+        for row in rows:
+            status = str(row["status"])
+            count = int(row["count"])
+            if status in summary:
+                summary[status] = count
+            summary["total"] += count
+        return summary
+
+    def delivery_settings(self) -> dict[str, str]:
+        """Return persisted non-secret remote-delivery settings."""
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT key, value FROM delivery_settings ORDER BY key"
+            ).fetchall()
+        return {str(row["key"]): str(row["value"]) for row in rows}
+
+    def save_delivery_settings(self, settings: dict[str, Any]) -> None:
+        """Persist non-secret delivery settings in the local SQLite database."""
+
+        now = utc_now()
+        with self._connect() as connection:
+            for key, value in settings.items():
+                connection.execute(
+                    """
+                    INSERT INTO delivery_settings(key, value, updated_at_utc)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value=excluded.value,
+                        updated_at_utc=excluded.updated_at_utc
+                    """,
+                    (str(key), str(value), now),
+                )
             connection.commit()
 
     def latest_observations(

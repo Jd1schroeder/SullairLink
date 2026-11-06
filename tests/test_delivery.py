@@ -1,0 +1,159 @@
+from contextlib import contextmanager
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import shutil
+import threading
+import time
+import unittest
+import uuid
+
+from sullairlink.delivery import DeliveryConfig, DeliveryWorker
+from sullairlink.storage.database import RegisterObservation, SullairDatabase
+
+
+class DeliveryTests(unittest.TestCase):
+    @contextmanager
+    def database_fixture(self):
+        root = Path('.tmp')
+        root.mkdir(exist_ok=True)
+        directory = root / f'delivery-test-{uuid.uuid4().hex}'
+        directory.mkdir()
+        try:
+            yield directory
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def prepared_database(self, directory):
+        database = SullairDatabase(directory / 'sullairlink.sqlite3')
+        database.initialize()
+        database.sync_catalog()
+        compressor_id = database.ensure_compressor()
+        return database, compressor_id
+
+    def sample_observation(self):
+        return RegisterObservation(
+            register_key='package_discharge_pressure',
+            raw_words=(1607,),
+            decoded_numeric=100.4375,
+            unit='PSIG',
+            captured_at_utc='2026-11-05T20:00:00.000Z',
+        )
+
+    def test_disabled_delivery_does_not_queue(self):
+        with self.database_fixture() as directory:
+            database, compressor_id = self.prepared_database(directory)
+            worker = DeliveryWorker(database, config=DeliveryConfig())
+            self.assertIsNone(worker.enqueue_poll(
+                compressor_id=compressor_id,
+                poll_group='fast',
+                connection_state='connected',
+                observations=[self.sample_observation()],
+                started_at_utc='2026-11-05T20:00:00.000Z',
+                finished_at_utc='2026-11-05T20:00:01.000Z',
+            ))
+            self.assertEqual(database.export_summary()['total'], 0)
+
+    def test_enabled_delivery_queues_versioned_envelope(self):
+        with self.database_fixture() as directory:
+            database, compressor_id = self.prepared_database(directory)
+            worker = DeliveryWorker(database, config=DeliveryConfig(
+                enabled=True,
+                url='https://example.invalid/telemetry',
+            ))
+            event_id = worker.enqueue_poll(
+                compressor_id=compressor_id,
+                poll_group='fast',
+                connection_state='connected',
+                observations=[self.sample_observation()],
+                started_at_utc='2026-11-05T20:00:00.000Z',
+                finished_at_utc='2026-11-05T20:00:01.000Z',
+            )
+            self.assertIsNotNone(event_id)
+            row = database.pending_exports()[0]
+            payload = json.loads(row['payload_json'])
+            self.assertEqual(payload['schema'], 'sullairlink.telemetry.v1')
+            self.assertEqual(payload['event_id'], event_id)
+            self.assertEqual(payload['measurements'][0]['register_key'], 'package_discharge_pressure')
+
+    def test_dashboard_settings_persist_without_exposing_secrets(self):
+        with self.database_fixture() as directory:
+            database, _compressor_id = self.prepared_database(directory)
+            worker = DeliveryWorker(database, config=DeliveryConfig())
+            worker.configure(
+                {
+                    'enabled': True,
+                    'url': 'https://example.invalid/telemetry',
+                    'http_method': 'PATCH',
+                    'auth_mode': 'bearer',
+                    'api_key_header': 'X-API-Key',
+                    'timeout_seconds': 12,
+                    'interval_seconds': 45,
+                    'batch_size': 25,
+                    'verify_tls': True,
+                },
+                {'bearer_token': 'secret-token', 'api_key': ''},
+            )
+            self.assertEqual(database.delivery_settings()['url'], 'https://example.invalid/telemetry')
+            self.assertEqual(database.delivery_settings()['http_method'], 'PATCH')
+            self.assertNotIn('bearer_token', database.delivery_settings())
+            self.assertNotIn('secret-token', json.dumps(worker.status()))
+
+            reloaded = DeliveryWorker(database, config=DeliveryConfig())
+            reloaded.load_persisted()
+            self.assertTrue(reloaded.config.enabled)
+            self.assertEqual(reloaded.config.auth_mode, 'bearer')
+            self.assertEqual(reloaded.config.http_method, 'PATCH')
+            self.assertEqual(reloaded.config.bearer_token, 'secret-token')
+            self.assertEqual(reloaded.status()['configuration_source'], 'local Pi settings')
+
+    def test_worker_posts_batch_and_acknowledges_queue(self):
+        received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', '0'))
+                received.append(json.loads(self.rfile.read(length)))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with self.database_fixture() as directory:
+                database, compressor_id = self.prepared_database(directory)
+                worker = DeliveryWorker(database, config=DeliveryConfig(
+                    enabled=True,
+                    url=f'http://127.0.0.1:{server.server_port}/telemetry',
+                    interval_seconds=0.05,
+                    timeout_seconds=1,
+                ))
+                worker.enqueue_poll(
+                    compressor_id=compressor_id,
+                    poll_group='fast',
+                    connection_state='connected',
+                    observations=[self.sample_observation()],
+                    started_at_utc='2026-11-05T20:00:00.000Z',
+                    finished_at_utc='2026-11-05T20:00:01.000Z',
+                )
+                worker.start()
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline and not received:
+                    time.sleep(0.02)
+                worker.stop()
+                self.assertTrue(received)
+                self.assertEqual(received[0]['schema'], 'sullairlink.export.v1')
+                self.assertEqual(database.export_summary()['acknowledged'], 1)
+                self.assertIsNone(worker.status()['last_error'])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
+if __name__ == '__main__':
+    unittest.main()

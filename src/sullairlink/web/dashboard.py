@@ -10,12 +10,19 @@ import gzip
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import threading
 import uuid
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 from pymodbus.client import ModbusTcpClient
-from sullairlink.collection.collector import PollingCollector, modbus_lock as read_lock
+from sullairlink.collection.collector import (
+    CollectorConfig,
+    PollingCollector,
+    modbus_lock as read_lock,
+)
+from sullairlink.delivery import DeliveryWorker
 from sullairlink.registers.catalog import (
     ALL_REGISTERS,
     DOCUMENTATION_GAPS,
@@ -25,13 +32,20 @@ from sullairlink.registers.catalog import (
 from sullairlink.storage.database import SullairDatabase
 from sullairlink.web.templates import dashboard_html
 
+def _env_int(name: str, default: int) -> int:
+    value = os.environ.get(name)
+    return default if value is None else int(value)
+
+
 # Sullair I/O module J19, previously confirmed reachable over Modbus TCP.
-COMPRESSOR_IP = '169.254.1.3'
-MODBUS_PORT = 502
-DEVICE_ID = 1
-WEB_HOST = '127.0.0.1'  # Restrict dashboard to this laptop.
-WEB_PORT = 8765
-POLL_SECONDS = 5
+# Defaults preserve the original local Windows behavior; deployment can set
+# these without changing the application source or controller configuration.
+COMPRESSOR_IP = os.environ.get('SULLAIRLINK_COMPRESSOR_IP', '169.254.1.3')
+MODBUS_PORT = _env_int('SULLAIRLINK_MODBUS_PORT', 502)
+DEVICE_ID = _env_int('SULLAIRLINK_DEVICE_ID', 1)
+WEB_HOST = os.environ.get('SULLAIRLINK_WEB_HOST', '127.0.0.1')
+WEB_PORT = _env_int('SULLAIRLINK_WEB_PORT', 8765)
+POLL_SECONDS = _env_int('SULLAIRLINK_POLL_SECONDS', 5)
 
 def _dashboard_kind(register):
     """Map catalog metadata to the dashboard's existing display types."""
@@ -686,8 +700,20 @@ fetch('/api/registers',{cache:'no-store'}).then(response=>{if(!response.ok)throw
 
 # Avoid overlapping Modbus sessions when browser requests overlap. The lock
 # is shared with the background collector and on-demand register reads.
-DATABASE = SullairDatabase()
-COLLECTOR = PollingCollector(DATABASE)
+DATABASE = SullairDatabase(
+    os.environ.get('SULLAIRLINK_DATABASE', 'data/sullairlink.sqlite3')
+)
+DELIVERY = DeliveryWorker(DATABASE)
+COLLECTOR = PollingCollector(
+    DATABASE,
+    config=CollectorConfig(
+        host=COMPRESSOR_IP,
+        port=MODBUS_PORT,
+        device_id=DEVICE_ID,
+        fast_interval_seconds=POLL_SECONDS,
+    ),
+    export_enqueue=DELIVERY.enqueue_poll,
+)
 FRONTEND_INDEX = Path(__file__).with_name('dist') / 'index.html'
 APP_HTML = FRONTEND_INDEX.read_text(encoding='utf-8') if FRONTEND_INDEX.exists() else dashboard_html()
 FRONTEND_DIST = FRONTEND_INDEX.parent
@@ -696,7 +722,7 @@ FRONTEND_DIST = FRONTEND_INDEX.parent
 def frontend_asset(path):
     """Return a built Vue asset without allowing path traversal."""
 
-    relative = path.removeprefix('/').replace('/', '\\')
+    relative = path.removeprefix('/')
     asset_root = (FRONTEND_DIST / 'assets').resolve()
     candidate = (FRONTEND_DIST / relative).resolve()
     if asset_root not in candidate.parents or not candidate.is_file():
@@ -958,6 +984,7 @@ def diagnostics_payload():
         'snapshot': COLLECTOR.snapshot(),
         'database': DATABASE.table_counts(),
         'catalog': catalog_summary(),
+        'delivery': DELIVERY.status(),
         'connection': {
             'host': COMPRESSOR_IP,
             'port': MODBUS_PORT,
@@ -965,6 +992,49 @@ def diagnostics_payload():
             'mode': 'read-only Modbus TCP',
         },
     }
+
+
+def delivery_payload() -> dict[str, Any]:
+    """Return safe remote-delivery configuration and queue health."""
+
+    return DELIVERY.status()
+
+
+def configure_delivery_payload(body: dict[str, Any]) -> dict[str, Any]:
+    """Validate and apply dashboard-entered delivery settings."""
+
+    current = DELIVERY.config.persisted()
+    settings = dict(current)
+    for key in (
+        'enabled', 'url', 'http_method', 'auth_mode', 'api_key_header', 'timeout_seconds',
+        'interval_seconds', 'batch_size', 'verify_tls',
+    ):
+        if key in body:
+            settings[key] = body[key]
+
+    if not isinstance(settings['enabled'], bool):
+        raise ValueError('enabled must be boolean')
+    if not isinstance(settings['url'], str):
+        raise ValueError('url must be a string')
+    if settings['http_method'] not in {'POST', 'PUT', 'PATCH'}:
+        raise ValueError('http_method must be POST, PUT, or PATCH')
+    if settings['auth_mode'] not in {'none', 'bearer', 'api_key'}:
+        raise ValueError('auth_mode must be none, bearer, or api_key')
+    if not isinstance(settings['api_key_header'], str):
+        raise ValueError('api_key_header must be a string')
+    for key in ('timeout_seconds', 'interval_seconds', 'batch_size'):
+        if isinstance(settings[key], bool) or not isinstance(settings[key], (int, float)):
+            raise ValueError(f'{key} must be numeric')
+    if not isinstance(settings['verify_tls'], bool):
+        raise ValueError('verify_tls must be boolean')
+
+    secrets = {
+        'bearer_token': body.get('bearer_token', DELIVERY.config.bearer_token),
+        'api_key': body.get('api_key', DELIVERY.config.api_key),
+    }
+    if not isinstance(secrets['bearer_token'], str) or not isinstance(secrets['api_key'], str):
+        raise ValueError('credentials must be strings')
+    return DELIVERY.configure(settings, secrets)
 
 
 def settings_payload():
@@ -1042,7 +1112,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             path = parsed.path
-            if path in ('/', '/overview', '/trends', '/registers', '/diagnostics', '/identity', '/settings'):
+            if path in ('/', '/overview', '/alarms', '/trends', '/registers', '/diagnostics', '/identity', '/settings', '/delivery'):
                 payload = APP_HTML.encode('utf-8')
                 content_type = 'text/html; charset=utf-8'
             elif path.startswith('/assets/'):
@@ -1078,6 +1148,9 @@ class Handler(BaseHTTPRequestHandler):
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/diagnostics':
                 payload = json.dumps(diagnostics_payload()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/delivery':
+                payload = json.dumps(delivery_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/settings':
                 payload = json.dumps(settings_payload()).encode('utf-8')
@@ -1118,6 +1191,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 COLLECTOR.set_recording_enabled(enabled)
                 payload = json.dumps(COLLECTOR.snapshot()).encode('utf-8')
+            elif parsed.path == '/api/delivery':
+                payload = json.dumps(configure_delivery_payload(body)).encode('utf-8')
             elif parsed.path == '/api/settings':
                 settings = body.get('collection') or {}
                 COLLECTOR.set_collection_settings(
@@ -1146,6 +1221,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404, 'Not Found')
                 return
             self._send_payload(payload, 'application/json; charset=utf-8')
+        except ValueError as error:
+            self.send_error(400, str(error))
         except Exception as error:
             print(f'[HTTP ERROR] {type(error).__name__}: {error}', flush=True)
             try:
@@ -1161,11 +1238,14 @@ def run() -> None:
     print(f'SQLite history: {DATABASE.path}', flush=True)
     print('Press Ctrl+C to stop.', flush=True)
     COLLECTOR.start()
+    DELIVERY.load_persisted()
+    DELIVERY.start()
     try:
         ThreadingHTTPServer((WEB_HOST, WEB_PORT), Handler).serve_forever()
     except KeyboardInterrupt:
         print('\nStopped.')
     finally:
+        DELIVERY.stop()
         COLLECTOR.stop()
 
 

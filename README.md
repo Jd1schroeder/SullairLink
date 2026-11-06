@@ -39,3 +39,7 @@ cd ..
 
 See [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) for the system
 boundaries and operating commands.
+See [docs/NETWORK_TOPOLOGY.md](docs/NETWORK_TOPOLOGY.md) for the Pi,
+controller, and dashboard network map.
+See [docs/DATA_DELIVERY.md](docs/DATA_DELIVERY.md) for optional remote API
+export configuration and the payload contract.

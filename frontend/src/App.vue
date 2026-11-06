@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
-import { api, type Catalog, type Observation, type RegisterDefinition, type Snapshot } from './api'
+import { api, type Catalog, type DeliveryStatus, type Observation, type RegisterDefinition, type Snapshot } from './api'
 import VsdStatus from './components/VsdStatus.vue'
 import OperatorTerminology from './components/OperatorTerminology.vue'
+import DeliverySettings from './components/DeliverySettings.vue'
 
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
-type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'diagnostics' | 'identity' | 'settings'
-const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'diagnostics', 'identity', 'settings']
+type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'diagnostics' | 'identity' | 'settings' | 'delivery'
+const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'diagnostics', 'identity', 'settings', 'delivery']
 const view = ref<View>((location.hash.slice(1) as View) || 'overview')
 const snapshot = ref<Snapshot>({})
 const catalog = ref<Catalog>({ registers: [] })
 const diagnostics = ref<Record<string, any>>({})
+const delivery = ref<DeliveryStatus>({})
 const history = ref<Observation[]>([])
 const historyCounts = ref<Record<string, number>>({})
 const historyError = ref('')
@@ -51,6 +53,7 @@ const pageInfo: Record<View, [string, string]> = {
   diagnostics: ['Diagnostics', 'Collector, database, and connection health'],
   identity: ['Identity', 'Controller, software, and machine identity records'],
   settings: ['Settings', 'Collection behavior and connection profile'],
+  delivery: ['Data delivery', 'Remote API export health and queue status'],
 }
 const title = computed(() => pageInfo[view.value][0])
 const subtitle = computed(() => pageInfo[view.value][1])
@@ -80,6 +83,12 @@ const identityRegisters = computed(() => catalog.value.registers.filter((x) => /
 const baseLiveMetrics: Array<[string, string]> = [['Package pressure', 'discharge'], ['Sump pressure', 'sump'], ['Discharge temperature', 'temperature'], ['Power', 'power'], ['Motor current', 'vfd_current'], ['Air delivery', 'airflow'], ['Operating state', 'state'], ['Operating mode', 'mode']]
 const liveMetrics = computed(() => baseLiveMetrics.map(([fallback, key]) => [label(key, fallback), key] as [string, string]))
 const operationCounters: Array<[string, string]> = [['Machine powered', 'machine_hours'], ['Compressor enabled', 'enabled_hours'], ['Motor running', 'run_hours'], ['Compressor loaded', 'loaded_hours']]
+const deliveryState = computed(() => {
+  if (!delivery.value.enabled) return { label: 'Disabled', className: 'offline' }
+  if (delivery.value.state === 'misconfigured') return { label: 'Needs configuration', className: 'alarm' }
+  if (delivery.value.state === 'error') return { label: 'Attention required', className: 'alarm' }
+  return { label: 'Ready', className: 'ok' }
+})
 
 function setView(next: View) { view.value = next; location.hash = next; if (next === 'trends' && !history.value.length) loadHistory() }
 function formatNumber(raw: unknown) {
@@ -111,8 +120,10 @@ async function refresh() {
   try {
     const snapshotPromise = api<Snapshot>('/api/read')
     const diagnosticsPromise = api<Record<string, any>>('/api/diagnostics')
+    const deliveryPromise = api<DeliveryStatus>('/api/delivery')
     snapshot.value = await snapshotPromise
     diagnostics.value = await diagnosticsPromise
+    delivery.value = await deliveryPromise
     if (!metadataLoaded) {
       const [catalogResult, available, settingsResult, labels] = await Promise.all([
         api<Catalog>('/api/registers'),
@@ -134,7 +145,12 @@ async function refreshLiveSnapshot() {
   if (liveRequestActive) return
   liveRequestActive = true
   try {
-    snapshot.value = await api<Snapshot>('/api/read')
+    const [nextSnapshot, nextDelivery] = await Promise.all([
+      api<Snapshot>('/api/read'),
+      api<DeliveryStatus>('/api/delivery'),
+    ])
+    snapshot.value = nextSnapshot
+    delivery.value = nextDelivery
   } catch (error) {
     // Keep the last values visible during a transient poll failure. The next
     // successful snapshot will update the connection status and timestamp.
@@ -207,9 +223,11 @@ onBeforeUnmount(() => {
       <section v-else-if="view === 'registers'"><div class="toolbar"><input v-model="search" placeholder="Search name, address, metric…" @input="resetRegisterPage"><select v-model="category" @change="resetRegisterPage"><option value="">All categories</option><option v-for="item in categories" :key="item" :value="item">{{ item }}</option></select><select v-model="status" @change="resetRegisterPage"><option value="">All statuses</option><option value="documented">Documented</option><option value="provisional">Provisional</option></select><span class="pill">{{ filteredRegisters.length }} definitions</span></div><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Address</th><th>Function</th><th>Unit</th><th>Status</th></tr></thead><tbody><tr v-for="item in pagedRegisters" :key="item.key" @click="openRegister(item)"><td><strong>{{ item.key }}</strong></td><td>{{ item.description }}</td><td>{{ item.address }} / {{ item.wire_address }}</td><td>{{ item.function_code }}</td><td>{{ item.unit || '—' }}</td><td><span class="tag">{{ item.implementation_status || 'provisional' }}</span></td></tr></tbody></table></div><div class="toolbar"><button :disabled="page <= 1" @click="page--">Previous</button><span class="muted">Page {{ page }} of {{ pageCount }}</span><button :disabled="page >= pageCount" @click="page++">Next</button><span class="muted">Only visible rows are rendered; live reads occur after opening a row.</span></div></section>
       <section v-else-if="view === 'diagnostics'"><div class="grid cols"><div class="card"><h2>Collector</h2><div class="kv"><div><small>Connection</small><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div><div><small>Collector</small><strong>{{ snapshot.collector?.running ? 'Running' : 'Stopped' }}</strong></div><div><small>Recording</small><strong>{{ snapshot.collector?.recording_enabled ? 'Enabled' : 'Disabled' }}</strong></div><div><small>Last update</small><strong>{{ snapshot.time || '—' }}</strong></div></div></div><div class="card"><h2>Connection</h2><div class="kv"><div v-for="(value, key) in diagnostics.connection" :key="key"><small>{{ key }}</small><strong>{{ value }}</strong></div></div></div></div><div class="card"><h2>Database and catalog</h2><pre>{{ JSON.stringify({ database: diagnostics.database, catalog: diagnostics.catalog }, null, 2) }}</pre></div></section>
       <section v-else-if="view === 'identity'"><div class="card"><h2>Controller and software information</h2><p class="muted">Definitions likely to contain model, serial, hardware, and software identity.</p><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Address</th><th>Type</th></tr></thead><tbody><tr v-for="item in identityRegisters" :key="item.key" @click="openRegister(item)"><td>{{ item.key }}</td><td>{{ item.description }}</td><td>{{ item.address }}</td><td>{{ item.raw_type || '—' }}</td></tr><tr v-if="!identityRegisters.length"><td colspan="4" class="empty">No identity definitions are cataloged yet.</td></tr></tbody></table></div></div></section>
+      <section v-else-if="view === 'delivery'"><div class="settings-grid"><div class="card status-card"><div class="eyebrow">Remote integration</div><div class="status-value">{{ deliveryState.label }}</div><div class="muted">Remote export is disabled by default and never changes controller values.</div></div><div class="card"><h2>Delivery configuration</h2><p class="muted">Configuration is supplied through the protected service environment so API credentials are never exposed in this dashboard.</p><div class="kv"><div><small>Endpoint</small><strong>{{ delivery.url || 'Not configured' }}</strong></div><div><small>Authentication</small><strong>{{ delivery.auth_mode || 'none' }}</strong></div><div><small>Credentials</small><strong>{{ delivery.credentials_configured ? 'Configured' : 'Not configured' }}</strong></div><div><small>Payload schema</small><strong>{{ delivery.payload_schema || '—' }}</strong></div><div><small>Batch size</small><strong>{{ delivery.batch_size || '—' }}</strong></div><div><small>TLS verification</small><strong>{{ delivery.verify_tls ? 'Enabled' : 'Disabled' }}</strong></div></div></div><div class="card"><h2>Queue health</h2><p class="muted">Completed local polls are queued before delivery so a temporary Wi-Fi or API outage does not discard data.</p><div class="kv"><div><small>Queued total</small><strong>{{ delivery.queue?.total || 0 }}</strong></div><div><small>Pending</small><strong>{{ delivery.queue?.pending || 0 }}</strong></div><div><small>Failed</small><strong>{{ delivery.queue?.failed || 0 }}</strong></div><div><small>Acknowledged</small><strong>{{ delivery.queue?.acknowledged || 0 }}</strong></div><div><small>Last success</small><strong>{{ delivery.last_success_at_utc || 'None' }}</strong></div><div><small>Worker</small><strong>{{ delivery.worker_running ? 'Running' : 'Stopped' }}</strong></div></div><div v-if="delivery.last_error" class="notice">{{ delivery.last_error }}</div></div><div class="card"><h2>Configuration notes</h2><p class="muted">The first version sends versioned JSON batches with optional bearer-token or API-key authentication. Set the endpoint and credentials in the service environment, then restart SullairLink to apply them.</p><p class="muted">The exporter is intentionally disabled until an endpoint is configured and enabled.</p></div></div></section>
       <section v-else-if="view === 'settings'"><div class="settings-grid"><div class="card"><h2>Collection</h2><p class="muted">Runtime collector settings. Changes affect local polling only.</p><div class="form-grid"><label>Live poll interval (seconds)<input v-model.number="settings.collection.fast_interval_seconds" type="number" min="1" max="60"></label><label>Counter poll interval (seconds)<input v-model.number="settings.collection.counter_interval_seconds" type="number" min="10" max="3600"></label><label>Connection timeout (seconds)<input v-model.number="settings.collection.timeout_seconds" type="number" min="0.5" max="10" step="0.5"></label></div><button @click="saveSettings">{{ settingsLoading ? 'Applying…' : 'Apply collection settings' }}</button></div><div class="card"><h2>Recording and history</h2><p class="muted">Recording changes local SQLite storage only; it never writes to the compressor.</p><label class="switch"><span>Save data</span><input type="checkbox" v-model="settings.collection.recording_enabled"></label><div class="form-grid"><label>Retention period (days)<input v-model.number="settings.retention_days" type="number" min="1" max="3650"></label></div><div class="kv"><div><small>Database path</small><strong>{{ settings.database.path || '—' }}</strong></div><div><small>Database size</small><strong>{{ settings.database.size_bytes || 0 }} bytes</strong></div><div><small>Recorded observations</small><strong>{{ settings.database.tables?.register_observations || 0 }}</strong></div></div><button class="danger-action" @click="purgeHistory">Purge older history</button></div><div class="card"><h2>Display preferences</h2><p class="muted">Saved in this browser; they do not change controller values.</p><div class="form-grid"><label>Units<select v-model="displaySettings.unitSystem"><option value="imperial">Imperial</option><option value="metric">Metric</option></select></label><label>Time zone<input v-model="displaySettings.timeZone" type="text"></label><label>Decimal precision<input v-model.number="displaySettings.precision" type="number" min="0" max="4"></label><label>Stale-data threshold (seconds)<input v-model.number="displaySettings.staleSeconds" type="number" min="5" max="300"></label><label>Startup page<select v-model="displaySettings.startupView"><option v-for="item in views" :key="item" :value="item">{{ pageInfo[item][0] }}</option></select></label></div><button @click="saveDisplaySettings">Save display preferences</button></div><div class="card"><h2>Alarm behavior</h2><p class="muted">Alarm presentation preferences are local to this browser.</p><div class="form-grid"><label>Communication-failure delay (seconds)<input v-model.number="alarmSettings.communicationDelaySeconds" type="number" min="0" max="300"></label></div><label class="switch"><span>Show abnormal-condition banner</span><input type="checkbox" v-model="alarmSettings.bannerEnabled"></label><button @click="saveAlarmSettings">Save alarm preferences</button></div><div class="card"><h2>Connection profile</h2><p class="muted">Read-only profile. Use Refresh to test the current connection.</p><div class="kv"><div><small>Host</small><strong>{{ settings.connection.host || '—' }}</strong></div><div><small>Port</small><strong>{{ settings.connection.port || '—' }}</strong></div><div><small>Device ID</small><strong>{{ settings.connection.device_id || '—' }}</strong></div><div><small>Mode</small><strong>{{ settings.connection.mode || '—' }}</strong></div></div><button @click="refresh">Test connection</button></div></div><div v-if="settingsMessage" class="notice">{{ settingsMessage }}</div></section>
       <VsdStatus v-if="view === 'overview'" :snapshot="snapshot" :labels="operatorLabels" />
       <OperatorTerminology v-if="view === 'settings'" :labels="operatorLabels" @saved="applyOperatorLabels" />
+      <DeliverySettings v-if="view === 'delivery'" :delivery="delivery" @saved="delivery = $event" />
     </main>
   </div>
   <div v-if="selected" class="modal-back" @click.self="closeModal"><div class="modal"><div class="modal-head"><div><div class="eyebrow">Register definition</div><h2>{{ selected.description || selected.key }}</h2><div class="muted">{{ selected.key }}</div></div><button class="close" @click="closeModal">×</button></div><div class="kv modal-grid"><div v-for="item in [['Documented address',selected.address],['Wire address',selected.wire_address],['Width',selected.width],['Function',selected.function_code],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div></div><div class="live"><div class="eyebrow">Live data preview</div><strong v-if="previewLoading">Reading…</strong><strong v-else>{{ livePreview?.value ?? '—' }} {{ livePreview?.unit || '' }}</strong><div class="muted">Raw: {{ JSON.stringify(livePreview?.raw) || '—' }}</div><div v-if="livePreview?.error" class="notice">{{ livePreview.error }}</div><button @click="openRegister(selected!)">Refresh live value</button></div><p class="notice">{{ selected.notes || 'Verify provisional mappings against the HMI before relying on this value.' }}</p></div></div>

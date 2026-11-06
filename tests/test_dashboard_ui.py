@@ -25,6 +25,10 @@ class DashboardUiTests(unittest.TestCase):
         asset = next(FRONTEND_DIST.glob('assets/*.js'))
         self.assertIsNotNone(frontend_asset(f'/assets/{asset.name}'))
         self.assertIsNone(frontend_asset('/assets/../index.html'))
+        built_js = '\n'.join(path.read_text(encoding='utf-8') for path in FRONTEND_DIST.glob('assets/*.js'))
+        self.assertIn('Data delivery', built_js)
+        self.assertIn('Configure remote delivery', built_js)
+        self.assertIn('HTTP method', built_js)
 
 
 if __name__ == '__main__':

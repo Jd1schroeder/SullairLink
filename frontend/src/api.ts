@@ -29,6 +29,26 @@ export type RegisterDefinition = {
 
 export type Catalog = { registers: RegisterDefinition[]; summary?: Record<string, unknown> }
 export type Observation = { captured_at_utc: string; decoded_numeric?: number | null; unit?: string; status?: string }
+export type DeliveryStatus = {
+  enabled?: boolean
+  configured?: boolean
+  state?: string
+  url?: string
+  http_method?: string
+  auth_mode?: string
+  credentials_configured?: boolean
+  api_key_header?: string | null
+  timeout_seconds?: number
+  interval_seconds?: number
+  batch_size?: number
+  verify_tls?: boolean
+  payload_schema?: string
+  configuration_source?: string
+  worker_running?: boolean
+  last_success_at_utc?: string | null
+  last_error?: string | null
+  queue?: { total?: number; pending?: number; failed?: number; sent?: number; acknowledged?: number }
+}
 
 export async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options)

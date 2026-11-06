@@ -87,10 +87,12 @@ class PollingCollector:
         *,
         config: CollectorConfig | None = None,
         client_factory: Callable[..., Any] = ModbusTcpClient,
+        export_enqueue: Callable[..., Any] | None = None,
     ):
         self.database = database
         self.config = config or CollectorConfig()
         self.client_factory = client_factory
+        self.export_enqueue = export_enqueue
         self.compressor_id: int | None = None
         self.catalog_version: str | None = None
         self._stop_event = threading.Event()
@@ -529,6 +531,20 @@ class PollingCollector:
                 finished_at_utc=finished,
                 error_text=poll_error,
             )
+            if self.export_enqueue and connected and observations:
+                try:
+                    self.export_enqueue(
+                        compressor_id=self.compressor_id,
+                        poll_group=poll_group,
+                        connection_state="connected",
+                        observations=observations,
+                        started_at_utc=started,
+                        finished_at_utc=finished,
+                        error_text=poll_error,
+                    )
+                except Exception as exc:
+                    with self._snapshot_lock:
+                        self._snapshot["delivery_error"] = f"{type(exc).__name__}: {exc}"
             self._purge_history_if_due()
 
     def _history_is_due(self, *, poll_group: str, connected: bool) -> bool:
