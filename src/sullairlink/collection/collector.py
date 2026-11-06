@@ -7,11 +7,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import threading
 import time
-from typing import Callable, Any
+from typing import Any, Callable
 
 from pymodbus.client import ModbusTcpClient
 
-from sullairlink.registers.catalog import get_register
+from sullairlink.registers.catalog import RegisterDefinition, get_register
 from sullairlink.storage.database import RegisterObservation, SullairDatabase, utc_now
 
 
@@ -20,7 +20,12 @@ from sullairlink.storage.database import RegisterObservation, SullairDatabase, u
 modbus_lock = threading.Lock()
 
 
-LIVE_FIELDS = [
+Field = tuple[str, str]
+DefinitionField = tuple[str, str, RegisterDefinition]
+RegisterBatch = tuple[int, int, list[DefinitionField]]
+
+
+LIVE_FIELDS: list[Field] = [
     ("fault", "fault"),
     ("mode", "mode"),
     ("state", "state"),
@@ -54,7 +59,7 @@ LIVE_FIELDS = [
     ("airflow", "air_delivery"),
 ]
 
-COUNTER_FIELDS = [
+COUNTER_FIELDS: list[Field] = [
     ("machine_hours", "machine_powered_time"),
     ("enabled_hours", "compressor_enabled_time"),
     ("run_hours", "motor_running_time"),
@@ -98,8 +103,7 @@ class PollingCollector:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._snapshot_lock = threading.RLock()
-        self._poll_client: Any | None = None
-        self._runtime_settings = {
+        self._runtime_settings: dict[str, float | int] = {
             "fast_interval_seconds": float(self.config.fast_interval_seconds),
             "counter_interval_seconds": float(self.config.counter_interval_seconds),
             "timeout_seconds": float(self.config.timeout_seconds),
@@ -152,8 +156,6 @@ class PollingCollector:
         self._stop_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout)
-        with modbus_lock:
-            self._reset_client()
         with self._snapshot_lock:
             self._snapshot["collector"]["running"] = False
 
@@ -182,7 +184,7 @@ class PollingCollector:
                                 counter_interval_seconds: float | None = None,
                                 timeout_seconds: float | None = None,
                                 history_interval_seconds: float | None = None,
-                                 history_raw_days: int | None = None,
+                                history_raw_days: int | None = None,
                                 history_retention_days: int | None = None) -> dict[str, float | int | bool]:
         """Update bounded runtime settings without changing controller configuration."""
 
@@ -224,27 +226,16 @@ class PollingCollector:
             self._stop_event.wait(wait_seconds)
 
     def _client(self):
-        if self._poll_client is None:
-            self._poll_client = self.client_factory(
-                host=self.config.host,
-                port=self.config.port,
-                timeout=float(self.collection_settings()["timeout_seconds"]),
-                retries=0,
-            )
-        return self._poll_client
-
-    def _connect_client(self, client: Any) -> bool:
-        if bool(getattr(client, "connected", False)):
-            return True
-        return bool(client.connect())
-
-    def _reset_client(self) -> None:
-        if self._poll_client is None:
-            return
-        try:
-            self._poll_client.close()
-        finally:
-            self._poll_client = None
+        # Create a fresh session for each poll. Some Sullair controllers or
+        # inline Ethernet adapters do not reliably support a long-lived or
+        # reused Modbus TCP session. This also matches the original working
+        # laptop behavior and guarantees that every poll releases its socket.
+        return self.client_factory(
+            host=self.config.host,
+            port=self.config.port,
+            timeout=float(self.collection_settings()["timeout_seconds"]),
+            retries=0,
+        )
 
     def _collect_fast(self) -> None:
         results: dict[str, dict[str, Any]] = {}
@@ -255,9 +246,8 @@ class PollingCollector:
         with modbus_lock:
             client = self._client()
             try:
-                if not self._connect_client(client):
+                if not client.connect():
                     poll_error = "TCP connection failed"
-                    self._reset_client()
                 else:
                     connected = True
                     results, observations = self._read_fields_batched(
@@ -265,7 +255,8 @@ class PollingCollector:
                     )
             except Exception as exc:
                 poll_error = f"{type(exc).__name__}: {exc}"
-                self._reset_client()
+            finally:
+                client.close()
         self._record_and_update(
             poll_group="fast",
             started=started,
@@ -284,9 +275,8 @@ class PollingCollector:
         with modbus_lock:
             client = self._client()
             try:
-                if not self._connect_client(client):
+                if not client.connect():
                     poll_error = "TCP connection failed"
-                    self._reset_client()
                 else:
                     connected = True
                     results, observations = self._read_fields_batched(
@@ -294,7 +284,8 @@ class PollingCollector:
                     )
             except Exception as exc:
                 poll_error = f"{type(exc).__name__}: {exc}"
-                self._reset_client()
+            finally:
+                client.close()
 
         run = results.get("run_hours", {}).get("raw")
         loaded = results.get("loaded_hours", {}).get("raw")
@@ -320,7 +311,13 @@ class PollingCollector:
             counters=results,
         )
 
-    def _read_fields_batched(self, client: Any, fields, *, counter: bool):
+    def _read_fields_batched(
+        self,
+        client: Any,
+        fields: list[Field],
+        *,
+        counter: bool,
+    ) -> tuple[dict[str, dict[str, Any]], list[RegisterObservation]]:
         """Read compatible input-register fields in bounded contiguous batches.
 
         The controller is treated conservatively: a failed or short batch falls
@@ -328,34 +325,38 @@ class PollingCollector:
         read-only and compatible with controllers that reject sparse ranges.
         """
 
-        definitions = [
+        definitions: list[DefinitionField] = [
             (dashboard_key, register_key, get_register(register_key))
             for dashboard_key, register_key in fields
         ]
         definitions.sort(key=lambda item: item[2].wire_address)
-        batches = []
-        current = []
-        start = end = None
+        batches: list[RegisterBatch] = []
+        current: list[DefinitionField] = []
+        start: int | None = None
+        end: int | None = None
         for item in definitions:
             definition = item[2]
             item_start = definition.wire_address
             item_end = item_start + definition.width - 1
-            if (
-                current
-                and (
-                    item_end - int(start) + 1 > 120
+            should_split = False
+            if current:
+                assert start is not None
+                should_split = (
+                    item_end - start + 1 > 120
                     or definition.function_code != 4
                 )
-            ):
-                batches.append((int(start), int(end), current))
+            if should_split:
+                assert start is not None and end is not None
+                batches.append((start, end, current))
                 current = []
                 start = end = None
             if not current:
                 start = item_start
             current.append(item)
-            end = max(int(end or item_end), item_end)
+            end = item_end if end is None else max(end, item_end)
         if current:
-            batches.append((int(start), int(end), current))
+            assert start is not None and end is not None
+            batches.append((start, end, current))
 
         results: dict[str, dict[str, Any]] = {}
         observations: list[RegisterObservation] = []
@@ -395,7 +396,11 @@ class PollingCollector:
                     observations.append(observation)
         return results, observations
 
-    def _read_one(self, client: Any, register_key: str):
+    def _read_one(
+        self,
+        client: Any,
+        register_key: str,
+    ) -> tuple[dict[str, Any], RegisterObservation]:
         definition = get_register(register_key)
         started = time.perf_counter()
         try:
@@ -420,7 +425,11 @@ class PollingCollector:
                 RegisterObservation(register_key=register_key, unit=definition.unit, status="error", error_text=error),
             )
 
-    def _read_counter(self, client: Any, register_key: str):
+    def _read_counter(
+        self,
+        client: Any,
+        register_key: str,
+    ) -> tuple[dict[str, Any], RegisterObservation]:
         definition = get_register(register_key)
         started = time.perf_counter()
         try:
@@ -445,11 +454,17 @@ class PollingCollector:
                 RegisterObservation(register_key=register_key, unit=definition.unit, status="error", error_text=error),
             )
 
-    def _decode_live(self, definition, raw_words, response_ms: int, register_key: str | None = None):
+    def _decode_live(
+        self,
+        definition: RegisterDefinition,
+        raw_words: list[int],
+        response_ms: int,
+        register_key: str | None = None,
+    ) -> tuple[dict[str, Any], RegisterObservation]:
         register_key = register_key or definition.key
         decoded = definition.decode(raw_words)
         value = raw_words[0] if isinstance(decoded, dict) else decoded
-        result = {
+        result: dict[str, Any] = {
             "register": definition.address,
             "value": value,
             "unit": definition.unit or "",
@@ -458,27 +473,39 @@ class PollingCollector:
         }
         if isinstance(decoded, dict):
             result["decoded"] = decoded
+        decoded_text = decoded.get("label") if isinstance(decoded, dict) else None
+        if not isinstance(decoded_text, str):
+            decoded_text = None
         observation = RegisterObservation(
             register_key=register_key,
             raw_words=tuple(raw_words),
             decoded_numeric=decoded if isinstance(decoded, (int, float)) else None,
-            decoded_text=decoded.get("label") if isinstance(decoded, dict) else None,
+            decoded_text=decoded_text,
             decoded_json=decoded if isinstance(decoded, dict) else None,
             unit=definition.unit,
             response_ms=response_ms,
         )
         return result, observation
 
-    def _decode_counter(self, definition, raw_words, response_ms: int, register_key: str | None = None):
+    def _decode_counter(
+        self,
+        definition: RegisterDefinition,
+        raw_words: list[int],
+        response_ms: int,
+        register_key: str | None = None,
+    ) -> tuple[dict[str, Any], RegisterObservation]:
         register_key = register_key or definition.key
-        total = definition.decode(raw_words)
+        decoded = definition.decode(raw_words)
+        if not isinstance(decoded, (int, float)):
+            raise ValueError(f"{definition.key} decoded to a non-numeric value")
+        total = int(decoded)
         if definition.unit == "minutes":
             display_value = f"{total // 60:,}:{total % 60:02d}"
             note = "Hours:minutes - controller counter"
         else:
             display_value = f"{total:,}"
             note = "Controller counter"
-        result = {
+        result: dict[str, Any] = {
             "register": definition.address,
             "value": display_value,
             "unit": "",
