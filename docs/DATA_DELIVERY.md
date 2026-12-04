@@ -42,7 +42,7 @@ deployment.
 | `SULLAIRLINK_EXPORT_API_KEY`          |       empty | API key; never shown in the UI                     |
 | `SULLAIRLINK_EXPORT_TIMEOUT_SECONDS`  |        `10` | HTTP request timeout, bounded to 1–120 seconds     |
 | `SULLAIRLINK_EXPORT_INTERVAL_SECONDS` |        `30` | Delivery retry interval, bounded to 5–3600 seconds |
-| `SULLAIRLINK_EXPORT_BATCH_SIZE`       |        `20` | Maximum events per request, bounded to 1–500       |
+| `SULLAIRLINK_EXPORT_BATCH_SIZE`       |        `20` | Maximum events per request, bounded to 1–20        |
 | `SULLAIRLINK_EXPORT_VERIFY_TLS`       |      `true` | Verify HTTPS certificates                          |
 
 The environment variables remain available as initial defaults for a fresh
@@ -120,6 +120,129 @@ model, and serial number so the receiving endpoint can associate measurements
 with the physical asset. The local `telemetry_outbox` retains pending and
 failed events until delivery succeeds. Offline poll events have an empty
 `measurements` list and include the poll error and connection state.
+
+## Supabase pilot ingestion contract
+
+SullairLink sends its existing `sullairlink.export.v1` batch envelope to a
+dedicated Supabase Edge Function. The function validates the batch, maps each
+event to one table row, and inserts rows into `public.sullairlink_telemetry`.
+The function uses its server-side Supabase credential for database writes; the
+Pi holds only a separate device-to-function token. The local SQLite
+`compressor_id` is not an asset identifier and is omitted from the table;
+`compressor.serial_number` identifies the compressor.
+
+Keep measurements together in a `jsonb` column so raw words, decoded values,
+units, quality status, and per-reading errors stay with their poll context.
+
+The receiving table and Edge Function are managed outside this repository.
+The receiving table should store one row per poll event, with measurements in
+a JSONB array and a time index on compressor serial number and capture time.
+
+SullairLink sends the batch envelope it already produces. The Edge Function
+maps each event as follows:
+
+| Supabase column | Source event field |
+|-----------------|--------------------|
+| `event_id` | `event_id` |
+| `schema_version` | `schema` |
+| `compressor_serial_number` | `compressor.serial_number` |
+| `compressor_name` | `compressor.name` |
+| `compressor_model` | `compressor.model` |
+| `captured_at_utc` | `captured_at_utc` |
+| `poll_group` | `poll.group` |
+| `connection_state` | `poll.connection_state` |
+| `poll_started_at_utc` | `poll.started_at_utc` |
+| `poll_finished_at_utc` | `poll.finished_at_utc` |
+| `poll_error` | `poll.error` |
+| `measurements` | `measurements` |
+
+Example request body received by the function:
+
+```json
+{
+  "schema": "sullairlink.export.v1",
+  "events": [
+    {
+      "schema": "sullairlink.telemetry.v1",
+      "event_id": "70ff2f85-08e3-58ce-b333-a95889d87b40",
+      "compressor_id": 1,
+      "compressor": {
+        "id": 1,
+        "name": "Sullair SN5509V",
+        "model": "SN5509V 75 AC",
+        "serial_number": "202202090013"
+      },
+      "captured_at_utc": "2026-11-05T20:00:01.000Z",
+      "poll": {
+        "group": "fast",
+        "connection_state": "connected",
+        "started_at_utc": "2026-11-05T20:00:00.000Z",
+        "finished_at_utc": "2026-11-05T20:00:01.000Z",
+        "error": null
+      },
+      "measurements": [
+        {
+          "register_key": "package_discharge_pressure",
+          "captured_at_utc": "2026-11-05T20:00:00.900Z",
+          "raw_words": [1607],
+          "decoded_numeric": 100.4375,
+          "decoded_text": null,
+          "decoded_json": null,
+          "unit": "PSIG",
+          "status": "ok",
+          "error_code": null,
+          "error_text": null,
+          "response_ms": 42
+        }
+      ]
+    }
+  ]
+}
+```
+
+The collector currently generates each `event_id` with UUIDv5, so it is a
+valid UUID. The ID remains attached to the queued event across retries. The
+table primary key on `event_id` supports deduplication; the function should
+insert with conflict-ignore semantics so a retry of an already accepted event
+is acknowledged without overwriting it.
+
+The pilot limits are **20 events per batch** and a **256 KiB maximum request
+body**. The function validates both limits; SullairLink applies the same
+limits before sending. Review the byte limit after measuring a real queued
+batch.
+
+Authenticate the Pi to the function with a dedicated device token in the
+`X-SullairLink-Device-Token` header. The exporter can send this through its
+configurable API-key header. The function has JWT verification disabled and
+checks this token itself before using its server-side Supabase admin client.
+Do not put the Supabase service-role/secret key on the Pi.
+
+The function validates the whole batch before inserting it, and returns
+success only after all events are inserted or identified as duplicates;
+partial success would cause SullairLink to retry events it believes are all
+unacknowledged. All mapped rows are sent in one database upsert request, after
+complete batch validation, so a database error cannot leave only part of the
+batch stored. Apply database policies so the signed-in dashboard can read only
+the required telemetry. Dashboard work is deferred until real payloads have
+been observed.
+
+References: [Supabase Edge Functions](https://supabase.com/docs/guides/functions),
+[Supabase function authentication](https://supabase.com/docs/guides/functions/auth),
+and [PostgreSQL unique constraints](https://www.postgresql.org/docs/current/ddl-constraints.html#DDL-CONSTRAINTS-UNIQUE-CONSTRAINTS).
+
+## SullairLink endpoint settings
+
+Enter the externally managed ingestion URL and device token in the Data
+delivery settings. Use `POST`, the API-key header name expected by that
+endpoint, a batch size no greater than `20`, and TLS verification enabled.
+SullairLink does not configure or deploy the endpoint, function, database
+schema, or dashboard access policy.
+
+The receiving endpoint must protect its own credentials, validate the whole
+batch, and acknowledge it only after every event is stored or recognized as a
+duplicate. SullairLink's local dashboard currently uses HTTP without
+authentication; configure the device token only from a trusted network and
+restrict dashboard port `8765` until dashboard access is hardened.
 
 Failed batches are retried with exponential backoff. The first delay equals
 the configured delivery interval; each failed attempt doubles the delay up to

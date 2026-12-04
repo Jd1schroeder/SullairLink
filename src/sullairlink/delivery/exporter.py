@@ -22,6 +22,8 @@ PAYLOAD_SCHEMA = "sullairlink.telemetry.v1"
 QUEUE_WARNING_THRESHOLD = 100
 QUEUE_RECOVERY_THRESHOLD = 50
 MAX_RETRY_SECONDS = 3600
+MAX_BATCH_EVENTS = 20
+MAX_BATCH_BYTES = 256 * 1024
 AUTH_MODES = {"none", "bearer", "api_key"}
 HTTP_METHODS = {"POST", "PUT", "PATCH"}
 
@@ -76,7 +78,7 @@ class DeliveryConfig:
             api_key=os.environ.get("SULLAIRLINK_EXPORT_API_KEY", ""),
             timeout_seconds=_env_float("SULLAIRLINK_EXPORT_TIMEOUT_SECONDS", 10.0, 1.0, 120.0),
             interval_seconds=_env_float("SULLAIRLINK_EXPORT_INTERVAL_SECONDS", 30.0, 5.0, 3600.0),
-            batch_size=_env_int("SULLAIRLINK_EXPORT_BATCH_SIZE", 20, 1, 500),
+            batch_size=_env_int("SULLAIRLINK_EXPORT_BATCH_SIZE", 20, 1, MAX_BATCH_EVENTS),
             verify_tls=_env_bool("SULLAIRLINK_EXPORT_VERIFY_TLS", True),
         )
 
@@ -98,7 +100,7 @@ class DeliveryConfig:
             api_key=str(secrets.get("api_key", "")),
             timeout_seconds=max(1.0, min(120.0, float(value("timeout_seconds", 10.0)))),
             interval_seconds=max(5.0, min(3600.0, float(value("interval_seconds", 30.0)))),
-            batch_size=max(1, min(500, int(value("batch_size", 20)))),
+            batch_size=max(1, min(MAX_BATCH_EVENTS, int(value("batch_size", 20)))),
             verify_tls=str(value("verify_tls", "true")).strip().lower() in {"1", "true", "yes", "on"},
         )
 
@@ -358,10 +360,21 @@ class DeliveryWorker:
         if not rows:
             return
         events = [json.loads(str(row["payload_json"])) for row in rows]
-        body = json.dumps(
-            {"schema": "sullairlink.export.v1", "events": events},
-            separators=(",", ":"),
-        ).encode("utf-8")
+
+        def encode_batch(batch_events: list[dict[str, Any]]) -> bytes:
+            return json.dumps(
+                {"schema": "sullairlink.export.v1", "events": batch_events},
+                separators=(",", ":"),
+            ).encode("utf-8")
+
+        body = encode_batch(events)
+        while len(body) > MAX_BATCH_BYTES and len(rows) > 1:
+            rows.pop()
+            events.pop()
+            body = encode_batch(events)
+        if len(body) > MAX_BATCH_BYTES:
+            self._mark_failed(rows, f"Telemetry event exceeds {MAX_BATCH_BYTES}-byte request limit")
+            return
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",

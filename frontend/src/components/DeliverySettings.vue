@@ -98,7 +98,7 @@ async function save() {
         <label v-if="form.auth_mode === 'api_key'">API-key header<input v-model.trim="form.api_key_header" type="text" placeholder="X-API-Key" autocomplete="off"></label>
         <label>Request timeout (seconds)<input v-model.number="form.timeout_seconds" type="number" min="1" max="120" step="1"></label>
         <label>Retry interval (seconds)<input v-model.number="form.interval_seconds" type="number" min="5" max="3600" step="1"></label>
-        <label>Batch size<input v-model.number="form.batch_size" type="number" min="1" max="500" step="1"></label>
+        <label>Batch size<input v-model.number="form.batch_size" type="number" min="1" max="20" step="1"></label>
       </div>
       <div class="delivery-option"><label class="switch"><span><strong>Verify TLS certificates</strong><small>Validate the receiving server certificate when the endpoint uses HTTPS. Keep this enabled unless you have a specific trusted-network exception.</small></span><input v-model="form.verify_tls" type="checkbox"></label></div>
       <button type="submit" :disabled="saving">{{ saving ? 'Saving…' : 'Save delivery settings' }}</button>
