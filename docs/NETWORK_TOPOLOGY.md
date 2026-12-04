@@ -69,9 +69,10 @@ The third-party controller reference lists the STS Technician password as
 `tech` ([reference](https://ifixcompressors.com/controllers/14/index.html)).
 This is not confirmed by Sullair documentation as valid for this specific
 compressor. Verify it against site commissioning records or Sullair service.
-The Distributor account password is not documented in this repository; keep
-that site-specific credential in the approved password manager or commissioning
-records. Do not include credentials in telemetry or exported records.
+The Distributor account password provided by the site owner is `dist`. Because
+this is a privileged controller credential, do not commit or push this value;
+keep the authoritative copy in the site's approved password manager. Do not
+include credentials in telemetry or exported records.
 
 SullairLink stores local history in SQLite on the Pi at
 `/home/pi/sullairlink/data/sullairlink.sqlite3`. Wi-Fi does not currently
