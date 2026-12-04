@@ -291,10 +291,14 @@ def configure_delivery_payload(body: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(settings['verify_tls'], bool):
         raise ValueError('verify_tls must be boolean')
 
-    secrets = {
-        'bearer_token': body.get('bearer_token', DELIVERY.config.bearer_token),
-        'api_key': body.get('api_key', DELIVERY.config.api_key),
-    }
+    secrets = {}
+    for key in ('bearer_token', 'api_key'):
+        submitted = body.get(key)
+        secrets[key] = (
+            getattr(DELIVERY.config, key)
+            if submitted is None or submitted == ''
+            else submitted
+        )
     if not isinstance(secrets['bearer_token'], str) or not isinstance(secrets['api_key'], str):
         raise ValueError('credentials must be strings')
     return DELIVERY.configure(settings, secrets)

@@ -160,7 +160,7 @@ class DeliveryConfig:
             "batch_size": self.batch_size,
             "verify_tls": self.verify_tls,
             "payload_schema": PAYLOAD_SCHEMA,
-            "configuration_source": "local Pi settings",
+            "configuration_source": "local settings",
         }
 
 
