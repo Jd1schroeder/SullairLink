@@ -27,7 +27,7 @@ from sullairlink.registers.catalog import (
 
 
 DEFAULT_DATABASE_PATH = Path("data") / "sullairlink.sqlite3"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def utc_now() -> str:
@@ -234,6 +234,7 @@ CREATE TABLE IF NOT EXISTS telemetry_outbox (
         CHECK (status IN ('pending', 'sent', 'acknowledged', 'failed')),
     attempt_count INTEGER NOT NULL DEFAULT 0,
     last_attempt_at_utc TEXT,
+    next_attempt_at_utc TEXT,
     last_error TEXT,
     remote_record_id TEXT,
     FOREIGN KEY (compressor_id) REFERENCES compressors(id),
@@ -321,6 +322,18 @@ class SullairDatabase:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA synchronous = NORMAL")
             connection.executescript(SCHEMA_SQL)
+            outbox_columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(telemetry_outbox)")
+            }
+            if "next_attempt_at_utc" not in outbox_columns:
+                connection.execute(
+                    "ALTER TABLE telemetry_outbox ADD COLUMN next_attempt_at_utc TEXT"
+                )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_retry "
+                "ON telemetry_outbox(status, next_attempt_at_utc, queued_at_utc)"
+            )
             connection.execute(
                 "INSERT INTO schema_metadata(key, value) VALUES(?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -844,6 +857,7 @@ class SullairDatabase:
         acknowledged_at_utc: str | None = None,
         remote_record_id: str | None = None,
         error: str | None = None,
+        next_attempt_at_utc: str | None = None,
     ) -> None:
         """Record send/acknowledgement timestamps for an outbox event."""
 
@@ -859,10 +873,12 @@ class SullairDatabase:
                     attempt_count=attempt_count + 1,
                     last_attempt_at_utc=?,
                     last_error=?,
+                    next_attempt_at_utc=?,
                     remote_record_id=COALESCE(?, remote_record_id)
                 WHERE event_id=?
                 """,
                 (status, sent_at_utc, acknowledged_at_utc, utc_now(), error,
+                 next_attempt_at_utc if status == "failed" else None,
                  remote_record_id, event_id),
             )
             if connection.execute("SELECT changes()").fetchone()[0] != 1:
@@ -870,19 +886,20 @@ class SullairDatabase:
             connection.commit()
 
     def pending_exports(self, *, limit: int = 20) -> list[dict[str, Any]]:
-        """Return queued or retryable export envelopes in FIFO order."""
+        """Return queued envelopes and failed rows whose retry time is due."""
 
         with self._connect() as connection:
             rows = connection.execute(
                 """
                 SELECT id, event_id, compressor_id, payload_json,
-                       captured_at_utc, attempt_count, last_error
+                       captured_at_utc, attempt_count, last_error, next_attempt_at_utc
                 FROM telemetry_outbox
-                WHERE status IN ('pending', 'failed')
+                WHERE status='pending'
+                   OR (status='failed' AND (next_attempt_at_utc IS NULL OR next_attempt_at_utc <= ?))
                 ORDER BY queued_at_utc, id
                 LIMIT ?
                 """,
-                (max(1, min(int(limit), 500)),),
+                (utc_now(), max(1, min(int(limit), 500))),
             ).fetchall()
         return [dict(row) for row in rows]
 

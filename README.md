@@ -55,3 +55,9 @@ See [docs/NETWORK_TOPOLOGY.md](docs/NETWORK_TOPOLOGY.md) for the Pi,
 controller, and dashboard network map.
 See [docs/DATA_DELIVERY.md](docs/DATA_DELIVERY.md) for optional remote API
 export configuration and the payload contract.
+
+The running pilot dashboard polls and displays only the selected telemetry set.
+Legacy on-demand extended-register and VSD scans have been removed from the
+runtime UI and API. Manual register research scripts under `tools/` remain
+available for offline engineering work and should not be run alongside the
+pilot collector.

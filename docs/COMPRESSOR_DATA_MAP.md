@@ -53,7 +53,7 @@ This is the runtime selection for the single in-scope compressor. The complete i
 | Current code label | Interpretation for this draft |
 |---|---|
 | `poc_live` | Marked as a live/currently collected point in code; not by itself proof of vendor documentation or cross-model validity. |
-| `poc_extended` | Available in existing on-demand/extended discovery code; not necessarily polled continuously. |
+| `poc_extended` | Cataloged for reference; excluded from the one-compressor pilot runtime. Offline engineering tools may inspect these definitions separately. |
 | `confirmed_hmi` | Code says compared with an HMI; inspect row notes because some still describe provisional evidence. |
 | `provisional_scan` | Scan-derived/correlated; meaning or scale needs confirmation. |
 | `documented_ws` | Cataloged from supplied WS Controller manual; applicability to installed hardware still needs confirmation. |

@@ -1,24 +1,16 @@
 import unittest
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
-from sullairlink.web.templates import dashboard_html
-from sullairlink.web.dashboard import APP_HTML, FRONTEND_DIST, frontend_asset
+from sullairlink.web.dashboard import APP_HTML, FRONTEND_DIST, Handler, frontend_asset
 
 
 class DashboardUiTests(unittest.TestCase):
-    def test_dashboard_contains_structured_views_and_theme_tokens(self):
-        html = dashboard_html()
-        for view in ('overview', 'trends', 'registers', 'diagnostics', 'identity', 'settings'):
-            self.assertIn(f'view-{view}', html)
-        for token in ('--bg:#0b1118', '--panel:#151f2b', '--cyan:#35b9d4'):
-            self.assertIn(token, html)
-        self.assertIn('/api/history?key=', html)
-        self.assertIn('/api/register-preview?key=', html)
-        self.assertIn('registerPageSize:50', html)
-        self.assertIn('All categories', html)
-        self.assertIn("state.historyRequested", html)
-        self.assertIn("package_discharge_pressure", html)
-        self.assertIn('captured_at_utc', html)
-        self.assertIn('toLocaleTimeString', html)
+    def test_server_requires_the_built_pilot_dashboard(self):
+        self.assertIn('/assets/', APP_HTML)
+        self.assertNotIn('dashboard_html', APP_HTML)
 
     def test_built_vue_assets_are_available_to_python_server(self):
         self.assertIn('/assets/', APP_HTML)
@@ -29,6 +21,23 @@ class DashboardUiTests(unittest.TestCase):
         self.assertIn('Data delivery', built_js)
         self.assertIn('Configure remote delivery', built_js)
         self.assertIn('HTTP method', built_js)
+        self.assertNotIn('/api/extended', built_js)
+        self.assertNotIn('/api/vfd-scan', built_js)
+
+    def test_legacy_scan_api_routes_are_retired(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for route in ('/api/extended', '/api/vfd-scan'):
+                with self.subTest(route=route), self.assertRaises(HTTPError) as response:
+                    urlopen(f'http://127.0.0.1:{server.server_port}{route}', timeout=2)
+                self.assertEqual(response.exception.code, 404)
+                response.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == '__main__':

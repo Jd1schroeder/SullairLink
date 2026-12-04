@@ -51,6 +51,9 @@ export type DeliveryStatus = {
   worker_running?: boolean
   last_success_at_utc?: string | null
   last_error?: string | null
+  backlog_state?: 'normal' | 'growing' | 'warning' | 'recovering'
+  backlog_warning_threshold?: number
+  backlog_recovery_threshold?: number
   queue?: { total?: number; pending?: number; failed?: number; sent?: number; acknowledged?: number }
 }
 

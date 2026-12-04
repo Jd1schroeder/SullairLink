@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import ssl
@@ -19,6 +19,9 @@ from sullairlink.storage.database import RegisterObservation, SullairDatabase, u
 
 
 PAYLOAD_SCHEMA = "sullairlink.telemetry.v1"
+QUEUE_WARNING_THRESHOLD = 100
+QUEUE_RECOVERY_THRESHOLD = 50
+MAX_RETRY_SECONDS = 3600
 AUTH_MODES = {"none", "bearer", "api_key"}
 HTTP_METHODS = {"POST", "PUT", "PATCH"}
 
@@ -171,6 +174,8 @@ class DeliveryWorker:
         self._lock = threading.RLock()
         self._last_success_at_utc: str | None = None
         self._last_error: str | None = None
+        self._backlog_alert_active = False
+        self._last_queue_depth = 0
 
     def load_persisted(self) -> None:
         """Load dashboard-saved settings after database initialization."""
@@ -264,6 +269,21 @@ class DeliveryWorker:
 
     def status(self) -> dict[str, Any]:
         summary = self.database.export_summary()
+        queued = summary["pending"] + summary["failed"]
+        with self._lock:
+            if queued >= QUEUE_WARNING_THRESHOLD:
+                self._backlog_alert_active = True
+            elif queued <= QUEUE_RECOVERY_THRESHOLD:
+                self._backlog_alert_active = False
+            if not self._backlog_alert_active:
+                backlog_state = "normal"
+            elif queued < self._last_queue_depth:
+                backlog_state = "recovering"
+            elif queued == self._last_queue_depth:
+                backlog_state = "warning"
+            else:
+                backlog_state = "growing"
+            self._last_queue_depth = queued
         error = self.config.configuration_error()
         with self._lock:
             last_error = self._last_error or error
@@ -283,6 +303,9 @@ class DeliveryWorker:
             "last_success_at_utc": last_success,
             "last_error": last_error,
             "queue": summary,
+            "backlog_state": backlog_state,
+            "backlog_warning_threshold": QUEUE_WARNING_THRESHOLD,
+            "backlog_recovery_threshold": QUEUE_RECOVERY_THRESHOLD,
         }
 
     def _read_secrets(self) -> dict[str, str]:
@@ -377,17 +400,26 @@ class DeliveryWorker:
                 self._last_success_at_utc = attempted_at
                 self._last_error = None
         except HTTPError as exc:
+            exc.close()
             self._mark_failed(rows, f"HTTP {exc.code}")
         except (OSError, URLError, TimeoutError, RuntimeError) as exc:
             self._mark_failed(rows, f"{type(exc).__name__}: {exc}")
 
     def _mark_failed(self, rows: list[dict[str, Any]], error: str) -> None:
         for row in rows:
+            retry_seconds = min(
+                MAX_RETRY_SECONDS,
+                self.config.interval_seconds * (2 ** min(int(row.get("attempt_count", 0)), 10)),
+            )
+            next_attempt = (
+                datetime.now(timezone.utc) + timedelta(seconds=retry_seconds)
+            ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
             self.database.update_export_delivery(
                 event_id=str(row["event_id"]),
                 status="failed",
                 sent_at_utc=utc_now(),
                 error=error,
+                next_attempt_at_utc=next_attempt,
             )
         with self._lock:
             self._last_error = error

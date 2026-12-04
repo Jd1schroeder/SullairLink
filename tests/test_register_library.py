@@ -69,20 +69,14 @@ class RegisterLibraryTests(unittest.TestCase):
         self.assertEqual(serial.width, 10)
         self.assertEqual(serial.decoder, "ascii_text")
 
-    def test_dashboard_uses_catalog_for_live_and_extended_registers(self):
-        live_by_key = {key: register for key, _, register, _ in dashboard.REGISTERS}
-        self.assertEqual(live_by_key["oil"], get_register("oil_pressure").address)
-        self.assertEqual(
-            next(item[3] for item in dashboard.REGISTERS if item[0] == "oil"),
-            "psig",
-        )
-        self.assertEqual(
-            sum(len(entries) for entries in dashboard.EXTENDED.values()),
-            164,
-        )
+    def test_dashboard_catalog_exposes_pilot_selection_without_runtime_scans(self):
         payload = dashboard.register_library_payload()
         self.assertEqual(payload["summary"]["definitions"], len(payload["registers"]))
         self.assertEqual(payload["registers"][0]["wire_address"], payload["registers"][0]["documented_address"] - 1)
+        oil = next(item for item in payload["registers"] if item["key"] == "oil_pressure")
+        self.assertEqual(oil["documented_address"], get_register("oil_pressure").address)
+        self.assertEqual(oil["pilot_tracking"], "process_status")
+        self.assertFalse(hasattr(dashboard, "scan_job_payload"))
 
     def test_register_preview_is_read_only_and_decodes_catalog_metadata(self):
         calls = []
@@ -121,7 +115,7 @@ class RegisterLibraryTests(unittest.TestCase):
         self.assertEqual(calls, [("input", 53030, 1, 1)])
         self.assertEqual(preview["value"], 100.4375)
         self.assertEqual(preview["raw"], 1607)
-        self.assertIn("Live Preview", dashboard.REGISTER_HTML)
+        self.assertEqual(preview["key"], "package_discharge_pressure")
 
 
 if __name__ == "__main__":

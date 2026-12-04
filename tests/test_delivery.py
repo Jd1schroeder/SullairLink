@@ -7,9 +7,10 @@ import threading
 import time
 import unittest
 import uuid
+from datetime import datetime, timezone
 
 from sullairlink.delivery import DeliveryConfig, DeliveryWorker
-from sullairlink.storage.database import RegisterObservation, SullairDatabase
+from sullairlink.storage.database import RegisterObservation, SullairDatabase, utc_now
 
 
 class DeliveryTests(unittest.TestCase):
@@ -75,6 +76,84 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(payload['schema'], 'sullairlink.telemetry.v1')
             self.assertEqual(payload['event_id'], event_id)
             self.assertEqual(payload['measurements'][0]['register_key'], 'package_discharge_pressure')
+
+    def test_failed_events_back_off_and_return_when_due(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(503)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with self.database_fixture() as directory:
+                database, compressor_id = self.prepared_database(directory)
+                worker = DeliveryWorker(database, config=DeliveryConfig(
+                    enabled=True,
+                    url=f'http://127.0.0.1:{server.server_port}/telemetry',
+                    interval_seconds=5,
+                ))
+                event_id = database.enqueue_export(
+                    event_id='retry-event', compressor_id=compressor_id,
+                    payload={'event_id': 'retry-event'},
+                    captured_at_utc='2026-11-05T20:00:00.000Z',
+                )
+                worker._deliver_batch()
+                with database._connect() as connection:
+                    retry = connection.execute(
+                        'SELECT attempt_count, next_attempt_at_utc FROM telemetry_outbox WHERE id=?',
+                        (event_id,),
+                    ).fetchone()
+                self.assertEqual(retry['attempt_count'], 1)
+                self.assertGreater(retry['next_attempt_at_utc'], utc_now())
+                self.assertEqual(database.pending_exports(), [])
+
+                with database._connect() as connection:
+                    connection.execute(
+                        'UPDATE telemetry_outbox SET attempt_count=20, next_attempt_at_utc=? WHERE id=?',
+                        ('2000-01-01T00:00:00.000Z', event_id),
+                    )
+                    connection.commit()
+                worker._deliver_batch()
+                with database._connect() as connection:
+                    capped = connection.execute(
+                        'SELECT attempt_count, next_attempt_at_utc FROM telemetry_outbox WHERE id=?',
+                        (event_id,),
+                    ).fetchone()
+                next_try = datetime.fromisoformat(capped['next_attempt_at_utc'].replace('Z', '+00:00'))
+                delay = (next_try - datetime.now(timezone.utc)).total_seconds()
+                self.assertEqual(capped['attempt_count'], 21)
+                self.assertGreater(delay, 3500)
+                self.assertLessEqual(delay, 3600)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_backlog_warning_has_a_recovery_band(self):
+        with self.database_fixture() as directory:
+            database, compressor_id = self.prepared_database(directory)
+            worker = DeliveryWorker(database, config=DeliveryConfig(enabled=True, url='https://example.invalid'))
+            event_ids = []
+            for index in range(100):
+                event_id = f'queue-event-{index}'
+                event_ids.append(event_id)
+                database.enqueue_export(
+                    event_id=event_id, compressor_id=compressor_id,
+                    payload={'event_id': event_id},
+                    captured_at_utc='2026-11-05T20:00:00.000Z',
+                )
+            self.assertEqual(worker.status()['backlog_state'], 'growing')
+            for event_id in event_ids[:10]:
+                database.update_export_delivery(event_id=event_id, status='acknowledged')
+            self.assertEqual(worker.status()['backlog_state'], 'recovering')
+            for event_id in event_ids[10:50]:
+                database.update_export_delivery(event_id=event_id, status='acknowledged')
+            self.assertEqual(worker.status()['backlog_state'], 'normal')
 
     def test_dashboard_settings_persist_without_exposing_secrets(self):
         with self.database_fixture() as directory:

@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import sqlite3
 import shutil
 import unittest
 from pathlib import Path
@@ -111,6 +112,37 @@ class DatabaseTests(unittest.TestCase):
                 "attempt_count": 1,
                 "remote_record_id": "remote-42",
             })
+
+    def test_initialize_adds_retry_time_to_existing_outbox(self):
+        with self.database_fixture() as directory:
+            path = Path(directory) / "sullairlink.sqlite3"
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute("""
+                    CREATE TABLE telemetry_outbox (
+                        id INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE,
+                        compressor_id INTEGER NOT NULL, observation_id INTEGER,
+                        payload_json TEXT NOT NULL, captured_at_utc TEXT NOT NULL,
+                        stored_at_utc TEXT NOT NULL, queued_at_utc TEXT NOT NULL,
+                        sent_at_utc TEXT, acknowledged_at_utc TEXT,
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        attempt_count INTEGER NOT NULL DEFAULT 0,
+                        last_attempt_at_utc TEXT, last_error TEXT, remote_record_id TEXT
+                    )
+                """)
+            finally:
+                connection.close()
+            database = SullairDatabase(path)
+            database.initialize()
+            with database._connect() as connection:
+                columns = {
+                    row["name"] for row in connection.execute("PRAGMA table_info(telemetry_outbox)")
+                }
+                index = connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_telemetry_outbox_retry'"
+                ).fetchone()
+            self.assertIn("next_attempt_at_utc", columns)
+            self.assertIsNotNone(index)
 
     def test_unknown_register_is_rejected_atomically(self):
         with self.database_fixture() as directory:

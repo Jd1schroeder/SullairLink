@@ -1,4 +1,8 @@
-# Read-only register scan
+# Offline read-only register research
+
+This command-line scanner is a manual engineering utility and is outside the
+one-compressor pilot runtime. The pilot dashboard does not expose on-demand
+extended-register or VSD scan controls or APIs.
 
 `scan_registers.py` records a short register snapshot for comparison with the
 compressor HMI. It writes to the existing SQLite tables with
@@ -21,12 +25,9 @@ This scans all catalog entries with a validated input-register function code
 Use `--database data/sullairlink.sqlite3` only when intentionally recording
 scan data into the dashboard database.
 
-The dashboard's on-demand extended and VSD scans use bounded contiguous
-input-register reads where possible and fall back to individual reads when a
-controller rejects a block. The command-line scanner retains one request per
-catalog definition so each exploratory result has its own response timing.
-Dashboard scan jobs run asynchronously and release the shared Modbus lock
-between requests so live collection can continue during long scans.
+The command-line scanner retains one request per catalog definition so each
+exploratory result has its own response timing. Stop the pilot dashboard before
+running it to avoid two processes polling the controller at the same time.
 The output shows one line per completed pass. The scan includes raw words, decoded
 values, timestamps, response time, and read errors. Catalog entries
 whose function code is not validated—such as the user log sections—are not

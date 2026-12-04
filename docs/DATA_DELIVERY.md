@@ -121,6 +121,13 @@ with the physical asset. The local `telemetry_outbox` retains pending and
 failed events until delivery succeeds. Offline poll events have an empty
 `measurements` list and include the poll error and connection state.
 
+Failed batches are retried with exponential backoff. The first delay equals
+the configured delivery interval; each failed attempt doubles the delay up to
+one hour. Failed rows are not selected again until their stored retry time is
+due. The dashboard reports a backlog warning at 100 pending or failed events.
+That warning remains visible until the queue drops to 50 or fewer; while it is
+falling through that range, the dashboard reports recovery.
+
 ## First-version limitations
 
 - The exporter sends one configured endpoint for all compressors.

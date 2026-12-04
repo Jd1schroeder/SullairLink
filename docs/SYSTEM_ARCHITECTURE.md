@@ -35,8 +35,9 @@ src/sullairlink/web/      ->  browser dashboard and register previews
   SQLite.
 - `web/` serves the local dashboard and calls application services; it should
   not own register definitions.
-- `tools/` contains manual scans and diagnostics that are not part of the
-  running service.
+- `tools/` contains manual scans and diagnostics outside the one-compressor
+  pilot runtime. Stop the running collector before using tools that query the
+  compressor.
 - `specifications/` stores the source PDFs used to build and validate the
   catalog.
 

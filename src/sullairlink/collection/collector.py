@@ -15,8 +15,8 @@ from sullairlink.registers.catalog import RegisterDefinition, get_register
 from sullairlink.storage.database import RegisterObservation, SullairDatabase, utc_now
 
 
-# Shared with on-demand dashboard reads so only one Modbus transaction at a
-# time uses the controller, while long scans can yield between requests.
+# Shared with live register previews so only one Modbus transaction at a time
+# reaches the controller from this process.
 modbus_lock = threading.Lock()
 
 
