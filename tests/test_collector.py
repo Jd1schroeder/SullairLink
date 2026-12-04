@@ -78,7 +78,7 @@ class CollectorTests(unittest.TestCase):
             collector._collect_counters()
 
             snapshot = collector.snapshot()
-            self.assertEqual(len(LIVE_FIELDS), 31)
+            self.assertEqual(len(LIVE_FIELDS), 12)
             self.assertEqual(len(COUNTER_FIELDS), 7)
             self.assertTrue(snapshot['connected'])
             self.assertEqual(snapshot['values']['oil']['value'], 100.4375)
@@ -87,7 +87,7 @@ class CollectorTests(unittest.TestCase):
 
             counts = database.table_counts()
             self.assertEqual(counts['poll_runs'], 2)
-            self.assertEqual(counts['register_observations'], 38)
+            self.assertEqual(counts['register_observations'], 19)
             self.assertIn((53002, 1, 1), FakeModbusClient.calls)
             self.assertIn((50003, 2, 1), FakeModbusClient.calls)
 
@@ -116,8 +116,7 @@ class CollectorTests(unittest.TestCase):
             collector._collect_fast()
 
             self.assertEqual(FullBatchModbusClient.calls, [
-                (30006, 30, 1),
-                (53002, 103, 1),
+                (53002, 48, 1),
             ])
 
 

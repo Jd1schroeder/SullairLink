@@ -364,6 +364,26 @@ class SullairDatabase:
         assert row is not None
         return int(row["id"])
 
+    def compressor_identity(self, compressor_id: int) -> dict[str, Any]:
+        """Return the configured asset identity for a telemetry event."""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT id, name, model, serial_number
+                FROM compressors WHERE id=?
+                """,
+                (compressor_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Unknown compressor id: {compressor_id}")
+        return {
+            "id": int(row["id"]),
+            "name": str(row["name"]),
+            "model": row["model"],
+            "serial_number": row["serial_number"],
+        }
+
     def operator_labels(self) -> dict[str, str]:
         """Return database-backed operator terminology overrides."""
 

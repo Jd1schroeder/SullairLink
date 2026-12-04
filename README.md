@@ -39,6 +39,11 @@ cd ..
 
 See [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) for the system
 boundaries and operating commands.
+See [docs/COMPRESSOR_DATA_MAP.md](docs/COMPRESSOR_DATA_MAP.md) for the first-pass
+Modbus address map and current collection set. The map is being reconciled
+before it becomes the application's source of truth.
+See [docs/TELEMETRY_TRACKING_RULES.md](docs/TELEMETRY_TRACKING_RULES.md) for
+the proposed AI telemetry selection and sampling policy.
 See [docs/NETWORK_TOPOLOGY.md](docs/NETWORK_TOPOLOGY.md) for the Pi,
 controller, and dashboard network map.
 See [docs/DATA_DELIVERY.md](docs/DATA_DELIVERY.md) for optional remote API

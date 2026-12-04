@@ -1,8 +1,9 @@
 # Remote Data Delivery
 
-SullairLink keeps local SQLite history first and can optionally export
-completed poll batches to a remote HTTP API. The exporter is disabled by
-default and does not issue any Modbus writes.
+SullairLink can record local SQLite history and queue completed poll batches
+for export to a remote HTTP API. The exporter is disabled by default and does
+not issue any Modbus writes. Turning local history recording off does not
+disable configured remote export.
 
 ## Dashboard view
 
@@ -83,6 +84,12 @@ JSON batch envelope:
       "schema": "sullairlink.telemetry.v1",
       "event_id": "stable-idempotency-key",
       "compressor_id": 1,
+      "compressor": {
+        "id": 1,
+        "name": "Sullair SN5509V",
+        "model": "SN5509V 75 AC",
+        "serial_number": "202202090013"
+      },
       "captured_at_utc": "2026-11-05T20:00:01.000Z",
       "poll": {
         "group": "fast",
@@ -108,8 +115,11 @@ JSON batch envelope:
 ```
 
 The `event_id` is stable for a completed poll, so a receiving API can safely
-deduplicate retries. The local `telemetry_outbox` retains pending and failed
-events until delivery succeeds.
+deduplicate retries. Each event includes the configured compressor name,
+model, and serial number so the receiving endpoint can associate measurements
+with the physical asset. The local `telemetry_outbox` retains pending and
+failed events until delivery succeeds. Offline poll events have an empty
+`measurements` list and include the poll error and connection state.
 
 ## First-version limitations
 

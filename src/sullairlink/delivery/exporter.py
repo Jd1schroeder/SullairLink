@@ -218,14 +218,16 @@ class DeliveryWorker:
         if not self.config.enabled or not self.config.url:
             return None
         observations = tuple(observations)
-        if not observations:
+        if not observations and connection_state == "connected":
             return None
+        compressor = self.database.compressor_identity(compressor_id)
         event_seed = f"{compressor_id}:{poll_group}:{finished_at_utc}"
         event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, event_seed))
         payload = {
             "schema": PAYLOAD_SCHEMA,
             "event_id": event_id,
             "compressor_id": compressor_id,
+            "compressor": compressor,
             "captured_at_utc": finished_at_utc,
             "poll": {
                 "group": poll_group,

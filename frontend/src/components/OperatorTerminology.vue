@@ -8,11 +8,9 @@ const saving = ref(false)
 const message = ref('')
 const labels = ref({ ...props.labels })
 const items = [
-  ['discharge', 'Package pressure'], ['sump', 'Sump pressure'], ['temperature', 'Discharge temperature'],
-  ['power', 'Power'], ['vfd_current', 'Motor current'], ['airflow', 'Air delivery'],
-  ['state', 'Operating state'], ['mode', 'Operating mode'], ['vfd_motor_speed', 'Motor speed'],
-  ['vfd_frequency', 'Frequency'], ['vfd_temperature_protection', 'Motor temperature protection'],
-  ['vfd_drive_temperature', 'Drive temperature'], ['vfd_dc_link_voltage', 'DC-link voltage'],
+  ['discharge', 'Package discharge pressure'], ['sump', 'Sump pressure'], ['oil', 'Oil pressure'],
+  ['network', 'Network pressure'], ['temperature', 'Discharge temperature'], ['power', 'Package power'],
+  ['current', 'Package current'], ['delivery', 'Delivery percentage'], ['airflow', 'Air delivery'],
 ] as const
 
 watch(() => props.labels, (value) => { labels.value = { ...value } }, { deep: true })
@@ -36,7 +34,7 @@ async function save() {
 <template>
 <section class="card terminology-card">
   <h2>Operator terminology</h2>
-  <p class="muted">These shared labels are stored in SQLite and apply to every browser and compressor.</p>
+  <p class="muted">These labels are stored in SQLite and apply to this SullairLink installation.</p>
   <div class="form-grid">
     <label v-for="item in items" :key="item[0]">{{ item[1] }}
       <input v-model="labels[item[0]]" type="text">

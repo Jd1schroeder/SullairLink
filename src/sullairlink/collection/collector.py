@@ -36,25 +36,6 @@ LIVE_FIELDS: list[Field] = [
     ("temperature", "discharge_temperature"),
     ("power", "package_power"),
     ("current", "package_current"),
-    ("vfd_power", "vfd_power"),
-    ("vfd_current", "vfd_motor_current"),
-    ("vfd_motor_speed", "vfd_motor_speed"),
-    ("vfd_drive_temperature", "vfd_drive_temperature"),
-    ("vfd_dc_link_voltage", "vfd_dc_link_voltage"),
-    ("vfd_temperature_protection", "vfd_motor_temperature_protection"),
-    ("vfd_pressure", "vfd_pressure"),
-    ("vfd_status_53097", "vfd_status_53097"),
-    ("vfd_status_53098", "vfd_status_53098"),
-    ("vfd_frequency", "vfd_frequency"),
-    ("ws_state", "ws_state"),
-    ("ws_vfd_power", "ws_vfd_power"),
-    ("ws_vfd_actual_percentage", "ws_vfd_actual_percentage"),
-    ("ws_vfd_actual_frequency", "ws_vfd_actual_frequency"),
-    ("ws_vfd_actual_speed", "ws_vfd_actual_speed"),
-    ("ws_vfd_motor_current", "ws_vfd_motor_current"),
-    ("ws_vfd_unit_temperature", "ws_vfd_unit_temperature"),
-    ("ws_vfd_motor_temperature", "ws_vfd_motor_temperature"),
-    ("ws_vfd_dc_link_voltage", "ws_vfd_dc_link_voltage"),
     ("delivery", "delivery_percentage"),
     ("airflow", "air_delivery"),
 ]
@@ -75,10 +56,13 @@ class CollectorConfig:
     host: str = "169.254.1.3"
     port: int = 502
     device_id: int = 1
-    fast_interval_seconds: float = 5.0
-    counter_interval_seconds: float = 60.0
+    compressor_name: str = "Sullair SN5509V"
+    compressor_model: str = "SN5509V 75 AC"
+    compressor_serial_number: str = "202202090013"
+    fast_interval_seconds: float = 30.0
+    counter_interval_seconds: float = 300.0
     timeout_seconds: float = 2.0
-    history_interval_seconds: float = 300.0
+    history_interval_seconds: float = 30.0
     history_raw_days: int = 30
     history_retention_days: int = 365
 
@@ -133,9 +117,12 @@ class PollingCollector:
         self.database.initialize()
         self.catalog_version = self.database.sync_catalog()
         self.compressor_id = self.database.ensure_compressor(
+            name=self.config.compressor_name,
             host=self.config.host,
             port=self.config.port,
             device_id=self.config.device_id,
+            model=self.config.compressor_model,
+            serial_number=self.config.compressor_serial_number,
         )
 
     def start(self) -> None:
@@ -546,24 +533,25 @@ class PollingCollector:
             self._snapshot["time"] = finished
             self._snapshot["error"] = poll_error
             self._snapshot["last_poll_group"] = poll_group
-        if recording_enabled and self._history_is_due(poll_group=poll_group, connected=connected):
-            self.database.record_poll(
-                compressor_id=self.compressor_id,
-                catalog_version=self.catalog_version,
-                poll_group=poll_group,
-                source="scheduled",
-                connection_state="connected" if connected else "offline",
-                observations=observations,
-                started_at_utc=started,
-                finished_at_utc=finished,
-                error_text=poll_error,
-            )
-            if self.export_enqueue and connected and observations:
+        if self._history_is_due(poll_group=poll_group, connected=connected):
+            if recording_enabled:
+                self.database.record_poll(
+                    compressor_id=self.compressor_id,
+                    catalog_version=self.catalog_version,
+                    poll_group=poll_group,
+                    source="scheduled",
+                    connection_state="connected" if connected else "offline",
+                    observations=observations,
+                    started_at_utc=started,
+                    finished_at_utc=finished,
+                    error_text=poll_error,
+                )
+            if self.export_enqueue and ((connected and observations) or not connected):
                 try:
                     self.export_enqueue(
                         compressor_id=self.compressor_id,
                         poll_group=poll_group,
-                        connection_state="connected",
+                        connection_state="connected" if connected else "offline",
                         observations=observations,
                         started_at_utc=started,
                         finished_at_utc=finished,
@@ -572,7 +560,8 @@ class PollingCollector:
                 except Exception as exc:
                     with self._snapshot_lock:
                         self._snapshot["delivery_error"] = f"{type(exc).__name__}: {exc}"
-            self._purge_history_if_due()
+            if recording_enabled:
+                self._purge_history_if_due()
 
     def _history_is_due(self, *, poll_group: str, connected: bool) -> bool:
         """Throttle durable history independently from live display polling."""

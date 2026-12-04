@@ -11,6 +11,6 @@ class AppConfig:
     device_id: int = 1
     web_host: str = "127.0.0.1"
     web_port: int = 8765
-    poll_seconds: int = 5
+    poll_seconds: int = 30
     database_path: Path = Path("data") / "sullairlink.sqlite3"
 

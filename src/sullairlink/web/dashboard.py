@@ -43,9 +43,12 @@ def _env_int(name: str, default: int) -> int:
 COMPRESSOR_IP = os.environ.get('SULLAIRLINK_COMPRESSOR_IP', '169.254.1.3')
 MODBUS_PORT = _env_int('SULLAIRLINK_MODBUS_PORT', 502)
 DEVICE_ID = _env_int('SULLAIRLINK_DEVICE_ID', 1)
+COMPRESSOR_NAME = os.environ.get('SULLAIRLINK_COMPRESSOR_NAME', 'Sullair SN5509V')
+COMPRESSOR_MODEL = os.environ.get('SULLAIRLINK_COMPRESSOR_MODEL', 'SN5509V 75 AC')
+COMPRESSOR_SERIAL_NUMBER = os.environ.get('SULLAIRLINK_COMPRESSOR_SERIAL_NUMBER', '202202090013')
 WEB_HOST = os.environ.get('SULLAIRLINK_WEB_HOST', '127.0.0.1')
 WEB_PORT = _env_int('SULLAIRLINK_WEB_PORT', 8765)
-POLL_SECONDS = _env_int('SULLAIRLINK_POLL_SECONDS', 5)
+POLL_SECONDS = _env_int('SULLAIRLINK_POLL_SECONDS', 30)
 
 def _dashboard_kind(register):
     """Map catalog metadata to the dashboard's existing display types."""
@@ -77,7 +80,7 @@ _LIVE_KEYS = [
     ('network', 'network_pressure'),
     ('temperature', 'discharge_temperature'),
     ('power', 'package_power'),
-    ('current', 'vfd_motor_current'),
+    ('current', 'package_current'),
     ('delivery', 'delivery_percentage'),
     ('airflow', 'air_delivery'),
 ]
@@ -710,6 +713,9 @@ COLLECTOR = PollingCollector(
         host=COMPRESSOR_IP,
         port=MODBUS_PORT,
         device_id=DEVICE_ID,
+        compressor_name=COMPRESSOR_NAME,
+        compressor_model=COMPRESSOR_MODEL,
+        compressor_serial_number=COMPRESSOR_SERIAL_NUMBER,
         fast_interval_seconds=POLL_SECONDS,
     ),
     export_enqueue=DELIVERY.enqueue_poll,
@@ -868,9 +874,15 @@ def read_compressor():
 def register_library_payload():
     """Return the complete local catalog without contacting the compressor."""
 
+    fast_keys = {catalog_key for _, catalog_key in _LIVE_KEYS}
+    counter_keys = {catalog_key for _, catalog_key in _COUNTER_KEYS}
     registers = []
     for register in ALL_REGISTERS:
         payload = register.to_dict()
+        payload['pilot_tracking'] = (
+            '30-second process/status' if register.key in fast_keys else
+            '5-minute counter' if register.key in counter_keys else None
+        )
         payload['value_labels'] = (
             DATABASE.value_labels_for_register(register_key=register.key)
             if register.decoder in ('mode_code', 'state_code')
@@ -989,6 +1001,9 @@ def diagnostics_payload():
             'host': COMPRESSOR_IP,
             'port': MODBUS_PORT,
             'device_id': DEVICE_ID,
+            'compressor_name': COMPRESSOR_NAME,
+            'compressor_model': COMPRESSOR_MODEL,
+            'compressor_serial_number': COMPRESSOR_SERIAL_NUMBER,
             'mode': 'read-only Modbus TCP',
         },
     }
@@ -1048,6 +1063,10 @@ def settings_payload():
             'port': MODBUS_PORT,
             'device_id': DEVICE_ID,
             'mode': 'read-only Modbus TCP',
+            'compressor_name': COMPRESSOR_NAME,
+            'compressor_model': COMPRESSOR_MODEL,
+            'compressor_serial_number': COMPRESSOR_SERIAL_NUMBER,
+            'register_profile': 'STS',
         },
         'database': {
             'path': str(database_path),

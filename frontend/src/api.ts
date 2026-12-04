@@ -23,6 +23,7 @@ export type RegisterDefinition = {
   decoder?: string
   access?: string
   implementation_status?: string
+  pilot_tracking?: string | null
   notes?: string
   value_labels?: Array<{ raw_value: number; label: string; description?: string; model_scope?: string; source_document?: string; source_page?: string; verified?: boolean }>
 }

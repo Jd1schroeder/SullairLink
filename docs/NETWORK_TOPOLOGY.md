@@ -1,8 +1,16 @@
 # SullairLink Network Topology
 
-This document records the network path between the Raspberry Pi, the
-Sullair STS controllers, and dashboard clients. Values marked **TBD** must be
-confirmed on the compressor network before production use.
+This document records the network path for the first SullairLink deployment:
+one selected compressor, its confirmed controller endpoint(s), the Raspberry
+Pi, and dashboard clients. Values marked **TBD** must be confirmed on the
+compressor network before production use. Monitoring additional compressors
+is outside the current scope.
+
+The selected compressor's nameplate identifies model `SN5509V 75 AC`, serial
+`202202090013` (75 hp, 125 psi, 341 CFM). Published Sullair model information
+indicates the 75-100 hp SN series uses the STS touchscreen controller. The
+project's configured endpoint must be associated with this serial during
+deployment.
 
 ## Intended topology
 
@@ -21,16 +29,18 @@ confirmed on the compressor network before production use.
                          eth0 - TBD
                                |
                     Compressor Ethernet switch
-                       /          |          \
-                      /           |           \
-             STS controller 1  STS controller 2  STS controller 3
-                IP: TBD           IP: TBD           IP: TBD
-              TCP 502          TCP 502          TCP 502
+                               |
+                    Selected compressor asset
+                    STS controller endpoint
+                         IP: 169.254.1.3
+                            TCP 502
 ```
 
 The Pi may use both interfaces at the same time. The wired compressor
-interface must have a route to each controller. The wireless interface is for
-dashboard access and optional data delivery to a separate system.
+interface must have a route to the selected compressor's confirmed endpoint.
+The wireless interface is for dashboard access and optional data delivery to
+a separate system. If the selected compressor has multiple controller
+modules, include only endpoints confirmed to belong to that same asset.
 
 ## Address inventory
 
@@ -39,9 +49,7 @@ dashboard access and optional data delivery to a separate system.
 | Pi `eth0` during deployment     | `192.168.68.67/22` | Temporary setup network                     | Verified; not the final compressor-network address          |
 | Pi `wlan0`                      | TBD                | Management/plant Wi-Fi                      | Wi-Fi capability present; final association not configured  |
 | Pi previous direct-link address | `169.254.23.56`    | Historical direct Ethernet setup            | Historical only; do not assume current                      |
-| Compressor/controller 1         | `169.254.1.3`      | Previously verified STS Modbus TCP endpoint | Known address; reachability from the Pi is not yet verified |
-| Compressor/controller 2         | TBD                | STS Modbus TCP                              | Requires confirmation                                       |
-| Compressor/controller 3         | TBD                | STS Modbus TCP                              | Requires confirmation                                       |
+| Selected compressor endpoint    | `169.254.1.3`      | Previously verified STS Modbus TCP endpoint | Known address; reachability from the Pi is not yet verified |
 
 The address `169.254.1.3` is the only compressor address currently recorded in
 the project and deployment brief. `169.254.23.56` was a Raspberry Pi address,
@@ -67,6 +75,7 @@ replicate that database to another host.
 - Environment file: `/home/pi/sullairlink/sullairlink.env`
 - Dashboard bind: `0.0.0.0:8765`
 - Current configured controller: `169.254.1.3:502`, device ID `1`
+- Compressor identity defaults: `SN5509V 75 AC`, serial `202202090013`
 - Automatic startup: enabled
 - Reboot validation: not performed
 
@@ -79,14 +88,15 @@ environment file and restart the service.
 Before declaring production communication healthy:
 
 1. Record the final Pi `eth0` and `wlan0` addresses, masks, and gateways.
-2. Record all three controller IP addresses and confirm whether they share a
-   subnet or require routes.
-3. Confirm a route from the Pi to each controller on the wired interface.
-4. Test TCP port `502` for each controller.
-5. Confirm actual Modbus read responses through SullairLink.
-6. Confirm dashboard access from the intended Wi-Fi client network.
-7. Confirm SQLite observations are increasing.
-8. Keep the controllers unchanged and verify that no write function is used.
+2. Confirm the selected compressor asset and identify the controller endpoint
+   or endpoints that belong to it.
+3. Confirm a route from the Pi to those endpoint(s) on the wired interface and
+   test TCP port `502`.
+4. Confirm actual read-only Modbus responses through SullairLink.
+5. Confirm dashboard access from the intended Wi-Fi client network.
+6. Confirm SQLite observations are increasing for the selected compressor.
+7. Keep the controller configuration unchanged and verify that no write
+   function is used.
 
 ## Change control notes
 
@@ -94,5 +104,5 @@ Before declaring production communication healthy:
   approved network design.
 - Do not modify controller IP addresses or network settings as part of
   SullairLink deployment.
-- If controllers are isolated from one another, use approved routing,
-  additional network interfaces, or a managed switch/VLAN design.
+- Keep other compressors outside this deployment's polling configuration. A
+  future multi-compressor scope would require a separate design review.
