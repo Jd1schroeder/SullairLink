@@ -63,6 +63,16 @@ not a compressor address.
 | Dashboard  | Pi IP, TCP `8765`        | Browser dashboard and diagnostics | Binds to configured Pi interfaces        |
 | SSH        | Pi IP, TCP `22`          | Administration and deployment     | Administrative access only               |
 
+## Controller login credentials
+
+The third-party controller reference lists the STS Technician password as
+`tech` ([reference](https://ifixcompressors.com/controllers/14/index.html)).
+This is not confirmed by Sullair documentation as valid for this specific
+compressor. Verify it against site commissioning records or Sullair service.
+The Distributor account password is not documented in this repository; keep
+that site-specific credential in the approved password manager or commissioning
+records. Do not include credentials in telemetry or exported records.
+
 SullairLink stores local history in SQLite on the Pi at
 `/home/pi/sullairlink/data/sullairlink.sqlite3`. Wi-Fi does not currently
 replicate that database to another host.
