@@ -6,7 +6,7 @@
 
 This map describes compressor data addresses known to SullairLink, current scheduled collection, and documented or exploratory points. The first deployment scope is one selected compressor asset; controller modules should be included only when confirmed to belong to that machine. Intended downstream use is telemetry delivery to an AI analysis endpoint. Application policy is read-only, including holding registers documented as read/write.
 
-The proposed selection and cadence rules are in [Telemetry tracking rules](TELEMETRY_TRACKING_RULES.md). That policy refers to register keys in this map and does not redefine addresses.
+The implemented pilot's selection and cadence rationale are in [Telemetry tracking rules](TELEMETRY_TRACKING_RULES.md). The runtime list is declared once in `src/sullairlink/collection/collector.py`; this table documents the selected register addresses and does not define a second selection.
 
 ## Pilot asset
 
@@ -22,7 +22,7 @@ Documented register numbers are one-based; wire addresses sent in Modbus request
 
 ## Current scheduled collection
 
-Current collector defaults: tracked status and process points every 30 seconds; accumulated-use counters every 5 minutes. These are input-register reads (FC 4). The selected pilot profile is STS; undocumented VFD and WS Controller points are excluded.
+Current collector defaults: tracked status and process points every 30 seconds; accumulated-use counters every 5 minutes. These are input-register reads (FC 4). The selected pilot profile is STS; undocumented VFD and WS Controller points are excluded. The table documents the runtime `PILOT_TELEMETRY` list; the collector owns the selection.
 
 | Group | Key | Register (documented) | Wire address | Width | Meaning | Unit; scale |
 |---|---|---:|---:|---:|---|---|

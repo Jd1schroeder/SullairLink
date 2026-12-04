@@ -39,11 +39,18 @@ cd ..
 
 See [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) for the system
 boundaries and operating commands.
-See [docs/COMPRESSOR_DATA_MAP.md](docs/COMPRESSOR_DATA_MAP.md) for the first-pass
-Modbus address map and current collection set. The map is being reconciled
-before it becomes the application's source of truth.
-See [docs/TELEMETRY_TRACKING_RULES.md](docs/TELEMETRY_TRACKING_RULES.md) for
-the proposed AI telemetry selection and sampling policy.
+The one-compressor pilot defaults to sampling STS process and status points
+every 30 seconds and accumulated-use counters every 5 minutes. The runtime selection is
+declared once as `PILOT_TELEMETRY` in
+[`src/sullairlink/collection/collector.py`](src/sullairlink/collection/collector.py);
+polling, the overview, and Registry Explorer derive their selected points from
+that declaration.
+
+See [docs/COMPRESSOR_DATA_MAP.md](docs/COMPRESSOR_DATA_MAP.md) for the readable
+Modbus address inventory and evidence notes. Its scheduled-collection table
+documents the runtime selection. See
+[docs/TELEMETRY_TRACKING_RULES.md](docs/TELEMETRY_TRACKING_RULES.md) for the
+implemented pilot's purpose, cadence rationale, and exclusions.
 See [docs/NETWORK_TOPOLOGY.md](docs/NETWORK_TOPOLOGY.md) for the Pi,
 controller, and dashboard network map.
 See [docs/DATA_DELIVERY.md](docs/DATA_DELIVERY.md) for optional remote API

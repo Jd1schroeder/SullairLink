@@ -1,4 +1,4 @@
-﻿# Telemetry tracking rules (proposed)
+﻿# Telemetry tracking rules
 
 **Status:** Pilot baseline implemented in the collector. These rules describe what SullairLink tracks for AI analysis. Register keys and address details are maintained in [the compressor data map](COMPRESSOR_DATA_MAP.md); the Registry Explorer marks the same runtime selection and cadence. Do not copy address definitions into this policy.
 
@@ -29,14 +29,13 @@ Track a point only when it answers a stated analysis question or supplies necess
 6. Keep application access read-only. Do not collect holding-register settings as routine telemetry unless a specific analysis need justifies a read and the protocol is validated.
 7. Add a new point only with its purpose, evidence level, model scope, and sampling interval documented in the map and this policy.
 
-## Recommended initial tracking set
+## Implemented pilot tracking set
+
+The exact 19 register keys, addresses, units, and scales are listed in the data map's **Current scheduled collection** table. The runtime selection is declared once as `PILOT_TELEMETRY` in `src/sullairlink/collection/collector.py`; polling and dashboard views derive from it. This policy records the purpose and cadence rationale without maintaining a second key list.
 
 ### Operating and fault context - sample every 30 seconds
 
-For the in-scope STS compressor, track:
-
-- `fault`, `mode`, `state`
-- communication state, poll result, read errors, and stale-data indication as collection metadata
+For the in-scope STS compressor, sample the active fault, operating mode, and operating state. Include communication state, poll result, read errors, and stale-data indication as collection metadata.
 
 The initial feed uses periodic samples; event-triggered export is deferred to keep the first integration simple.
 
@@ -44,26 +43,17 @@ Treat `fault` as a numeric code. Include a human-readable fault description only
 
 ### Process condition, demand, and load - sample every 30 seconds
 
-For an STS profile, track:
-
-- `package_discharge_pressure`, `sump_pressure`, `oil_pressure`, `network_pressure`
-- `delivery_percentage`, `air_delivery`
-- `discharge_temperature`
-- `package_power`, `package_current`
+For an STS profile, sample package and network pressures, delivery and airflow, discharge temperature, and package power and current, as listed in the data map.
 
 These values give the agent context to distinguish changing demand from changing compressor behavior. Reassess the interval after observing controller response, endpoint volume, and analysis quality.
 
 ### Variable-speed drive points - exclude scan-derived mappings in this pilot
 
-Although this compressor is a VSD model, the project's `vfd_*` status mappings are scan/HMI-derived or provisional rather than documented STS points. Field validation is out of scope for this pilot, so exclude those mappings and the separate WS Controller measurement set. The documented package-level `package_power`, `package_current`, `delivery_percentage`, and `air_delivery` points remain in the initial set.
+Although this compressor is a VSD model, the project's scan/HMI-derived VFD status mappings are provisional rather than documented STS points. Field validation is out of scope for this pilot, so exclude those mappings and the separate WS Controller measurement set. The documented package-level power, current, delivery, and airflow points remain in the initial set.
 
 ### Accumulated use - sample every 5 minutes
 
-Track:
-
-- `machine_powered_time`, `compressor_enabled_time`, `motor_running_time`
-- `compressor_loaded_time`, `full_load_time`
-- `motor_starts`, `load_cycles`
+Sample the machine-powered, compressor-enabled, motor-running, compressor-loaded, and full-load durations, plus motor starts and load cycles, as listed in the data map.
 
 These counters have minute/count resolution in the current catalog. A five-minute cadence avoids repeatedly exporting unchanged values while retaining usage context. Preserve counter reset/decrease events rather than silently treating them as normal consumption.
 

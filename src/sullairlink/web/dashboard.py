@@ -18,7 +18,10 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from pymodbus.client import ModbusTcpClient
 from sullairlink.collection.collector import (
+    COUNTER_FIELDS,
     CollectorConfig,
+    LIVE_FIELDS,
+    PILOT_TELEMETRY,
     PollingCollector,
     modbus_lock as read_lock,
 )
@@ -68,41 +71,16 @@ def _dashboard_kind(register):
     return 'raw'
 
 
-# The dashboard's live and counter views now use the catalog as their source
-# of truth.  The tuple shape is retained to keep the existing UI/API stable.
-_LIVE_KEYS = [
-    ('fault', 'fault'),
-    ('mode', 'mode'),
-    ('state', 'state'),
-    ('sump', 'sump_pressure'),
-    ('discharge', 'package_discharge_pressure'),
-    ('oil', 'oil_pressure'),
-    ('network', 'network_pressure'),
-    ('temperature', 'discharge_temperature'),
-    ('power', 'package_power'),
-    ('current', 'package_current'),
-    ('delivery', 'delivery_percentage'),
-    ('airflow', 'air_delivery'),
-]
 REGISTERS = [
     (key, get_register(catalog_key).description, get_register(catalog_key).address,
      _dashboard_kind(get_register(catalog_key)))
-    for key, catalog_key in _LIVE_KEYS
+    for key, catalog_key in LIVE_FIELDS
 ]
 
-_COUNTER_KEYS = [
-    ('machine_hours', 'machine_powered_time'),
-    ('enabled_hours', 'compressor_enabled_time'),
-    ('run_hours', 'motor_running_time'),
-    ('loaded_hours', 'compressor_loaded_time'),
-    ('full_load_hours', 'full_load_time'),
-    ('starts', 'motor_starts'),
-    ('cycles', 'load_cycles'),
-]
 COUNTERS = [
     (key, get_register(catalog_key).description, get_register(catalog_key).address,
      'minutes' if get_register(catalog_key).unit == 'minutes' else 'count')
-    for key, catalog_key in _COUNTER_KEYS
+    for key, catalog_key in COUNTER_FIELDS
 ]
 
 
@@ -874,15 +852,15 @@ def read_compressor():
 def register_library_payload():
     """Return the complete local catalog without contacting the compressor."""
 
-    fast_keys = {catalog_key for _, catalog_key in _LIVE_KEYS}
-    counter_keys = {catalog_key for _, catalog_key in _COUNTER_KEYS}
+    pilot_points = {point.register_key: point for point in PILOT_TELEMETRY}
     registers = []
     for register in ALL_REGISTERS:
         payload = register.to_dict()
-        payload['pilot_tracking'] = (
-            '30-second process/status' if register.key in fast_keys else
-            '5-minute counter' if register.key in counter_keys else None
-        )
+        point = pilot_points.get(register.key)
+        payload['pilot_tracking'] = point.poll_group if point else None
+        payload['pilot_dashboard_key'] = point.dashboard_key if point else None
+        payload['pilot_display_group'] = point.display_group if point else None
+        payload['pilot_display_label'] = point.display_label if point else None
         payload['value_labels'] = (
             DATABASE.value_labels_for_register(register_key=register.key)
             if register.decoder in ('mode_code', 'state_code')

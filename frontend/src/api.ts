@@ -23,7 +23,10 @@ export type RegisterDefinition = {
   decoder?: string
   access?: string
   implementation_status?: string
-  pilot_tracking?: string | null
+  pilot_tracking?: 'process_status' | 'counter' | null
+  pilot_dashboard_key?: string | null
+  pilot_display_group?: 'context' | 'metric' | 'counter' | null
+  pilot_display_label?: string | null
   notes?: string
   value_labels?: Array<{ raw_value: number; label: string; description?: string; model_scope?: string; source_document?: string; source_page?: string; verified?: boolean }>
 }

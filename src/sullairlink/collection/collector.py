@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from pymodbus.client import ModbusTcpClient
 
@@ -25,29 +25,50 @@ DefinitionField = tuple[str, str, RegisterDefinition]
 RegisterBatch = tuple[int, int, list[DefinitionField]]
 
 
-LIVE_FIELDS: list[Field] = [
-    ("fault", "fault"),
-    ("mode", "mode"),
-    ("state", "state"),
-    ("sump", "sump_pressure"),
-    ("discharge", "package_discharge_pressure"),
-    ("oil", "oil_pressure"),
-    ("network", "network_pressure"),
-    ("temperature", "discharge_temperature"),
-    ("power", "package_power"),
-    ("current", "package_current"),
-    ("delivery", "delivery_percentage"),
-    ("airflow", "air_delivery"),
-]
+@dataclass(frozen=True, slots=True)
+class PilotTelemetryPoint:
+    """One selected register and its dashboard presentation metadata."""
 
+    dashboard_key: str
+    register_key: str
+    poll_group: Literal["process_status", "counter"]
+    display_group: Literal["context", "metric", "counter"]
+    display_label: str
+
+
+# The single runtime selection for the one-compressor pilot. Polling, catalog
+# annotations, and overview cards are all derived from this declaration.
+PILOT_TELEMETRY: tuple[PilotTelemetryPoint, ...] = (
+    PilotTelemetryPoint("fault", "fault", "process_status", "context", "Active fault"),
+    PilotTelemetryPoint("mode", "mode", "process_status", "context", "Operating mode"),
+    PilotTelemetryPoint("state", "state", "process_status", "context", "Operating state"),
+    PilotTelemetryPoint("sump", "sump_pressure", "process_status", "metric", "Sump pressure"),
+    PilotTelemetryPoint("discharge", "package_discharge_pressure", "process_status", "metric", "Package discharge pressure"),
+    PilotTelemetryPoint("oil", "oil_pressure", "process_status", "metric", "Oil pressure"),
+    PilotTelemetryPoint("network", "network_pressure", "process_status", "metric", "Network pressure"),
+    PilotTelemetryPoint("temperature", "discharge_temperature", "process_status", "metric", "Discharge temperature"),
+    PilotTelemetryPoint("power", "package_power", "process_status", "metric", "Package power"),
+    PilotTelemetryPoint("current", "package_current", "process_status", "metric", "Package current"),
+    PilotTelemetryPoint("delivery", "delivery_percentage", "process_status", "metric", "Delivery percentage"),
+    PilotTelemetryPoint("airflow", "air_delivery", "process_status", "metric", "Air delivery"),
+    PilotTelemetryPoint("machine_hours", "machine_powered_time", "counter", "counter", "Machine powered"),
+    PilotTelemetryPoint("enabled_hours", "compressor_enabled_time", "counter", "counter", "Compressor enabled"),
+    PilotTelemetryPoint("run_hours", "motor_running_time", "counter", "counter", "Motor running"),
+    PilotTelemetryPoint("loaded_hours", "compressor_loaded_time", "counter", "counter", "Compressor loaded"),
+    PilotTelemetryPoint("full_load_hours", "full_load_time", "counter", "counter", "Full load"),
+    PilotTelemetryPoint("starts", "motor_starts", "counter", "counter", "Motor starts"),
+    PilotTelemetryPoint("cycles", "load_cycles", "counter", "counter", "Load cycles"),
+)
+
+LIVE_FIELDS: list[Field] = [
+    (point.dashboard_key, point.register_key)
+    for point in PILOT_TELEMETRY
+    if point.poll_group == "process_status"
+]
 COUNTER_FIELDS: list[Field] = [
-    ("machine_hours", "machine_powered_time"),
-    ("enabled_hours", "compressor_enabled_time"),
-    ("run_hours", "motor_running_time"),
-    ("loaded_hours", "compressor_loaded_time"),
-    ("full_load_hours", "full_load_time"),
-    ("starts", "motor_starts"),
-    ("cycles", "load_cycles"),
+    (point.dashboard_key, point.register_key)
+    for point in PILOT_TELEMETRY
+    if point.poll_group == "counter"
 ]
 
 
@@ -615,6 +636,7 @@ __all__ = [
     "COUNTER_FIELDS",
     "CollectorConfig",
     "LIVE_FIELDS",
+    "PILOT_TELEMETRY",
     "PollingCollector",
     "modbus_lock",
 ]
