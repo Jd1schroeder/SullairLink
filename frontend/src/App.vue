@@ -7,13 +7,14 @@ import DeliverySettings from './components/DeliverySettings.vue'
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
 type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'diagnostics' | 'identity' | 'settings' | 'delivery' | 'updates'
-type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms'
+type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'terminology'
 const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'diagnostics', 'identity', 'settings', 'delivery', 'updates']
 const settingsSections: { key: SettingsSection; label: string }[] = [
   { key: 'equipment', label: 'Equipment' },
   { key: 'collection', label: 'Collection' },
   { key: 'display', label: 'Display' },
   { key: 'alarms', label: 'Alarms' },
+  { key: 'terminology', label: 'Terminology' },
 ]
 const view = ref<View>((location.hash.slice(1) as View) || 'overview')
 const snapshot = ref<Snapshot>({})
@@ -543,7 +544,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-else class="settings-grid">
+        <div v-else-if="settingsSection === 'alarms'" class="settings-grid">
           <div class="card">
             <h2>Alarm behavior</h2><p class="muted">Alarm presentation preferences are local to this browser.</p>
             <div class="form-grid"><label>Communication-failure delay (seconds)<input v-model.number="alarmSettings.communicationDelaySeconds" type="number" min="0" max="300"></label></div>
@@ -551,6 +552,7 @@ onBeforeUnmount(() => {
             <button @click="saveAlarmSettings">Save alarm preferences</button>
           </div>
         </div>
+        <OperatorTerminology v-else :labels="operatorLabels" @saved="applyOperatorLabels" />
         <div v-if="settingsMessage" class="notice" role="status">{{ settingsMessage }}</div>
       </section>
       <section v-else-if="view === 'updates'">
@@ -593,7 +595,7 @@ onBeforeUnmount(() => {
           <p v-if="updateStatus.message" class="notice" role="status" aria-live="polite">{{ updateStatus.message }}</p>
           <pre v-if="updateStatus.detail" class="update-detail">{{ updateStatus.detail }}</pre>
         </div>
-      </section>      <OperatorTerminology v-if="view === 'settings'" :labels="operatorLabels" @saved="applyOperatorLabels" />
+      </section>
       <DeliverySettings v-if="view === 'delivery'" :delivery="delivery" @saved="delivery = $event" />
     </main>
   </div>
