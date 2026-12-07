@@ -8,15 +8,16 @@ from datetime import datetime
 from pathlib import Path
 import subprocess
 import sys
-import time
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from typing import Any, Callable, cast
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 _UNSET = object()
 AUTOMATIC_CHECK_INITIAL_DELAY_SECONDS = 60
-AUTOMATIC_CHECK_INTERVAL_SECONDS = 60 * 60
+DEFAULT_CHECK_INTERVAL_MINUTES = 15
+MIN_CHECK_INTERVAL_MINUTES = 1
+MAX_CHECK_INTERVAL_MINUTES = 1440
 
 
 class SoftwareUpdater:
@@ -25,6 +26,7 @@ class SoftwareUpdater:
     def __init__(self, repository_root: Path = REPOSITORY_ROOT):
         self.root = repository_root
         self._lock = Lock()
+        self._periodic_wakeup = Event()
         self._thread: Thread | None = None
         self._restart_callback: Callable[[], None] | None = None
         self.restart_requested = False
@@ -62,14 +64,29 @@ class SoftwareUpdater:
 
     def _periodic_check_loop(self) -> None:
         delay = AUTOMATIC_CHECK_INITIAL_DELAY_SECONDS
+        first_check = True
         while True:
             # Keep GitHub access off the web request and collector threads.
-            time.sleep(delay)
+            if self._periodic_wakeup.wait(delay):
+                self._periodic_wakeup.clear()
+                if not first_check:
+                    delay = self._check_interval_seconds()
+                continue
+            first_check = False
             try:
                 self.start("check")
             except ValueError:
                 return
-            delay = AUTOMATIC_CHECK_INTERVAL_SECONDS
+            delay = self._check_interval_seconds()
+
+    def _check_interval_seconds(self) -> int:
+        with self._lock:
+            minutes = self._status.get(
+                "check_interval_minutes", DEFAULT_CHECK_INTERVAL_MINUTES
+            )
+        if isinstance(minutes, bool) or not isinstance(minutes, int):
+            minutes = DEFAULT_CHECK_INTERVAL_MINUTES
+        return minutes * 60
 
     def _git(self, args: list[str], *, timeout: int = 15) -> subprocess.CompletedProcess[str] | None:
         try:
@@ -183,6 +200,9 @@ class SoftwareUpdater:
                     "available_version": available if isinstance(available, dict) else None,
                     "last_checked_at": status.get("last_checked_at"),
                     "auto_install_enabled": status.get("auto_install_enabled") is True,
+                    "check_interval_minutes": self._validated_check_interval(
+                        status.get("check_interval_minutes")
+                    ),
                 }
         except (OSError, json.JSONDecodeError):
             pass
@@ -190,7 +210,19 @@ class SoftwareUpdater:
             "state": "idle", "stage": "", "message": "", "detail": "",
             "commit": "", "available_version": None, "last_checked_at": None,
             "auto_install_enabled": False,
+            "check_interval_minutes": DEFAULT_CHECK_INTERVAL_MINUTES,
         }
+
+    @staticmethod
+    def _validated_check_interval(value: object) -> int:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < MIN_CHECK_INTERVAL_MINUTES
+            or value > MAX_CHECK_INTERVAL_MINUTES
+        ):
+            return DEFAULT_CHECK_INTERVAL_MINUTES
+        return value
 
     def _set_status(
         self,
@@ -234,6 +266,29 @@ class SoftwareUpdater:
             temporary_path = self._status_path.with_suffix(".tmp")
             temporary_path.write_text(json.dumps(status), encoding="utf-8")
             temporary_path.replace(self._status_path)
+        return self.snapshot()
+
+    def set_check_interval_minutes(self, minutes: int) -> dict[str, object]:
+        if isinstance(minutes, bool) or not isinstance(minutes, int):
+            raise ValueError("check_interval_minutes must be a whole number")
+        if not MIN_CHECK_INTERVAL_MINUTES <= minutes <= MAX_CHECK_INTERVAL_MINUTES:
+            raise ValueError(
+                f"check_interval_minutes must be between {MIN_CHECK_INTERVAL_MINUTES} "
+                f"and {MAX_CHECK_INTERVAL_MINUTES}"
+            )
+        if not self.supported:
+            raise ValueError(self.unavailable_reason)
+        with self._lock:
+            status: dict[str, Any] = {
+                **self._status,
+                "check_interval_minutes": minutes,
+            }
+            self._status = status
+            self._status_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path = self._status_path.with_suffix(".tmp")
+            temporary_path.write_text(json.dumps(status), encoding="utf-8")
+            temporary_path.replace(self._status_path)
+            self._periodic_wakeup.set()
         return self.snapshot()
 
     def snapshot(self) -> dict[str, object]:

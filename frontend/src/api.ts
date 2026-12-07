@@ -76,6 +76,7 @@ export type SoftwareUpdateStatus = {
   reason?: string
   last_checked_at?: string | null
   auto_install_enabled?: boolean
+  check_interval_minutes?: number
   installed_version?: SoftwareCommitVersion | null
   available_version?: SoftwareCommitVersion | null
   working_tree_dirty?: boolean

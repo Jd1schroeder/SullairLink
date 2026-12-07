@@ -477,6 +477,16 @@ class Handler(BaseHTTPRequestHandler):
                     ).encode('utf-8')
                     self._send_payload(payload, 'application/json; charset=utf-8')
                     return
+                if 'check_interval_minutes' in body:
+                    minutes = body.get('check_interval_minutes')
+                    if isinstance(minutes, bool) or not isinstance(minutes, int):
+                        self.send_error(400, 'check_interval_minutes must be a whole number')
+                        return
+                    payload = json.dumps(
+                        SOFTWARE_UPDATER.set_check_interval_minutes(minutes)
+                    ).encode('utf-8')
+                    self._send_payload(payload, 'application/json; charset=utf-8')
+                    return
                 action = body.get('action', 'check')
                 if action not in {'check', 'install'}:
                     self.send_error(400, "action must be 'check' or 'install'")

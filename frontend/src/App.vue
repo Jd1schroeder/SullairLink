@@ -16,6 +16,9 @@ const delivery = ref<DeliveryStatus>({})
 const updateStatus = ref<SoftwareUpdateStatus>({ state: 'idle' })
 const autoInstallSaving = ref(false)
 const updatePreferenceMessage = ref('')
+const checkIntervalInput = ref(15)
+const checkIntervalDirty = ref(false)
+const checkIntervalSaving = ref(false)
 const history = ref<Observation[]>([])
 const historyCounts = ref<Record<string, number>>({})
 const historyError = ref('')
@@ -196,9 +199,33 @@ async function refresh() {
 async function loadUpdateStatus() {
   try {
     updateStatus.value = await api<SoftwareUpdateStatus>('/api/update')
+    if (!checkIntervalDirty.value) checkIntervalInput.value = updateStatus.value.check_interval_minutes || 15
     if (updateBusy.value) startUpdatePolling()
   } catch (error) {
     updateStatus.value = { state: 'error', supported: false, message: String(error) }
+  }
+}
+async function saveCheckInterval() {
+  const minutes = checkIntervalInput.value
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+    updatePreferenceMessage.value = 'Enter a whole number from 1 to 1440 minutes.'
+    return
+  }
+  checkIntervalSaving.value = true
+  updatePreferenceMessage.value = ''
+  try {
+    updateStatus.value = await api<SoftwareUpdateStatus>('/api/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ check_interval_minutes: minutes }),
+    })
+    checkIntervalInput.value = updateStatus.value.check_interval_minutes || minutes
+    checkIntervalDirty.value = false
+    updatePreferenceMessage.value = `Update check interval saved: every ${checkIntervalInput.value} minute${checkIntervalInput.value === 1 ? '' : 's'}.`
+  } catch (error) {
+    updatePreferenceMessage.value = `Could not save update interval: ${String(error)}`
+  } finally {
+    checkIntervalSaving.value = false
   }
 }
 function startUpdateStatusRefresh() {
@@ -423,8 +450,12 @@ onBeforeUnmount(() => {
             <span class="pill" :class="updateStatus.state === 'error' ? 'alarm' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'ok' : 'offline'">{{ updateBusy ? 'In progress' : updateStatus.state === 'error' ? 'Needs attention' : updateStatus.state === 'available' ? 'Update available' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'Up to date' : 'Not checked' }}</span>
           </div>
           <p class="muted">Check GitHub’s main branch to compare versions. Installing an update restarts SullairLink and briefly pauses monitoring; it does not write to the compressor.</p>
-          <p v-if="updateStatus.supported" class="muted">The Pi checks for updates automatically every hour. Installation is manual unless you enable automatic installation below.</p>
+          <p v-if="updateStatus.supported" class="muted">The Pi checks for updates automatically every {{ updateStatus.check_interval_minutes || 15 }} minutes. Installation is manual unless you enable automatic installation below.</p>
           <p v-if="updateStatus.last_checked_at" class="muted">Last successful check: {{ formatCommitDate(updateStatus.last_checked_at) }}</p>
+          <div v-if="updateStatus.supported" class="form-grid update-interval">
+            <label>Check for updates every (minutes)<input v-model.number="checkIntervalInput" type="number" min="1" max="1440" step="1" :disabled="checkIntervalSaving" @input="checkIntervalDirty = true"></label>
+            <button :disabled="!checkIntervalDirty || checkIntervalSaving" @click="saveCheckInterval">{{ checkIntervalSaving ? 'Saving…' : 'Save interval' }}</button>
+          </div>
           <div class="version-grid">
             <div class="version-panel">
               <h3>Installed version</h3>
