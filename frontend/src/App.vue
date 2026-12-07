@@ -313,7 +313,7 @@ onBeforeUnmount(() => {
             </div>
             <span class="pill" :class="connected ? 'ok' : 'offline'">{{ connected ? 'Connected' : 'Communication offline' }}</span>
           </div>
-          <div class="muted">Last sample: {{ snapshot.time ? formatTimestamp(snapshot.time) : 'Waiting for first poll' }} | Process/status every {{ settings.collection.fast_interval_seconds || 30 }} seconds | Counters every {{ Math.round((settings.collection.counter_interval_seconds || 300) / 60) }} minutes</div>
+          <div class="muted">Last sample: {{ snapshot.time ? formatTimestamp(snapshot.time) : 'Waiting for first poll' }}</div>
         </div>
         <div class="context-strip">
           <div><span class="context-label">Controller communication</span><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div>
@@ -324,14 +324,12 @@ onBeforeUnmount(() => {
           <div v-for="item in liveMetrics" :key="item.key" class="card">
             <div class="metric-label">{{ label(item.pilot_dashboard_key || item.key, item.pilot_display_label || item.description || item.key) }}</div>
             <div class="metric-value">{{ value(item.pilot_dashboard_key || item.key) }}</div>
-            <div class="metric-meta">Sampled every {{ settings.collection.fast_interval_seconds || 30 }} seconds | {{ snapshot.time ? formatTimestamp(snapshot.time) : 'Waiting for data' }}</div>
           </div>
         </div>
         <div class="grid cols overview-secondary-grid">
           <div class="card list">
             <h2>Tracked usage counters</h2>
             <div v-for="item in operationCounters" :key="item.key" class="row"><span>{{ item.pilot_display_label || item.description || item.key }}</span><strong>{{ counter(item.pilot_dashboard_key || item.key) }}</strong></div>
-            <p class="metric-meta">Sampled every {{ Math.round((settings.collection.counter_interval_seconds || 300) / 60) }} minutes</p>
           </div>
           <div class="card">
             <div class="section-head"><h2>Telemetry delivery</h2><span class="pill" :class="deliveryState.className">{{ deliveryState.label }}</span></div>
