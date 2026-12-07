@@ -7,7 +7,14 @@ import DeliverySettings from './components/DeliverySettings.vue'
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
 type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'diagnostics' | 'identity' | 'settings' | 'delivery' | 'updates'
+type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms'
 const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'diagnostics', 'identity', 'settings', 'delivery', 'updates']
+const settingsSections: { key: SettingsSection; label: string }[] = [
+  { key: 'equipment', label: 'Equipment' },
+  { key: 'collection', label: 'Collection' },
+  { key: 'display', label: 'Display' },
+  { key: 'alarms', label: 'Alarms' },
+]
 const view = ref<View>((location.hash.slice(1) as View) || 'overview')
 const snapshot = ref<Snapshot>({})
 const catalog = ref<Catalog>({ registers: [] })
@@ -35,6 +42,8 @@ const dataError = ref('')
 const settings = ref<Record<string, any>>({ collection: {}, connection: {}, database: {}, limits: {} })
 const settingsLoading = ref(false)
 const settingsMessage = ref('')
+const settingsSection = ref<SettingsSection>('equipment')
+const identityForm = ref({ name: '', model: '', serial_number: '' })
 const displaySettings = ref({ unitSystem: 'imperial', temperatureUnit: 'F', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, precision: 2, staleSeconds: 15, startupView: 'overview' })
 const alarmSettings = ref({ communicationDelaySeconds: 10, bannerEnabled: true })
 const operatorLabels = ref<Record<string, string>>({
@@ -60,7 +69,7 @@ const pageInfo: Record<View, [string, string]> = {
   registers: ['Register explorer', 'Catalog reference and pilot tracking scope'],
   diagnostics: ['Diagnostics', 'Collector, database, and connection health'],
   identity: ['Identity', 'Configured compressor and applicable controller profile'],
-  settings: ['Settings', 'Collection behavior and connection profile'],
+  settings: ['Settings', 'Equipment, collection, display, and alarm preferences'],
   delivery: ['Data delivery', 'Remote API export health and queue status'],
   updates: ['Software update', 'Update SullairLink on this Pi'],
 }
@@ -189,6 +198,11 @@ async function refresh() {
       catalog.value = catalogResult
       historyCounts.value = available.registers || {}
       settings.value = settingsResult
+      identityForm.value = {
+        name: settingsResult.connection?.compressor_name || '',
+        model: settingsResult.connection?.compressor_model || '',
+        serial_number: settingsResult.connection?.compressor_serial_number || '',
+      }
       operatorLabels.value = { ...operatorLabels.value, ...(labels.labels || {}) }
       metadataLoaded = true
     }
@@ -329,6 +343,26 @@ async function saveSettings() {
     snapshot.value = await api<Snapshot>('/api/read')
   } catch (error) { settingsMessage.value = String(error) } finally { settingsLoading.value = false }
 }
+async function saveIdentity() {
+  settingsLoading.value = true; settingsMessage.value = ''
+  try {
+    const result = await api<{ identity: { name: string; model: string | null; serial_number: string | null } }>('/api/identity', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(identityForm.value),
+    })
+    identityForm.value = {
+      name: result.identity.name,
+      model: result.identity.model || '',
+      serial_number: result.identity.serial_number || '',
+    }
+    settings.value.connection = {
+      ...settings.value.connection,
+      compressor_name: result.identity.name,
+      compressor_model: result.identity.model,
+      compressor_serial_number: result.identity.serial_number,
+    }
+    settingsMessage.value = 'Compressor identity saved on this Pi.'
+  } catch (error) { settingsMessage.value = String(error) } finally { settingsLoading.value = false }
+}
 async function purgeHistory() {
   const days = Number(settings.value.retention_days || 365)
   if (!window.confirm(`Delete recorded history older than ${days} days? This cannot be undone.`)) return
@@ -402,8 +436,8 @@ onBeforeUnmount(() => {
           <div class="section-head">
             <div>
               <div class="eyebrow">Single-compressor pilot</div>
-              <h2>{{ settings.connection.compressor_model || 'SN5509V 75 AC' }}</h2>
-              <div class="muted">Serial {{ settings.connection.compressor_serial_number || '202202090013' }} | STS profile</div>
+              <h2>{{ settings.connection.compressor_model || 'Not set' }}</h2>
+              <div class="muted">Serial {{ settings.connection.compressor_serial_number || 'Not entered' }} | STS profile</div>
             </div>
           </div>
           <div class="muted">Last sample: {{ snapshot.time ? formatTimestamp(snapshot.time) : 'Waiting for first poll' }}</div>
@@ -440,9 +474,85 @@ onBeforeUnmount(() => {
       <section v-else-if="view === 'trends'"><div v-if="trendDefinitions.length" class="toolbar"><select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ item.description || item.key }} ({{ historyCounts[item.key] }} samples)</option></select><button @click="loadHistory">Load history</button></div><div v-if="trendDefinitions.length" class="card"><div class="section-head"><h2>{{ trendDefinition?.description || 'Trend' }}</h2><span class="muted">{{ history.length }} samples</span></div><div v-if="historyError" class="notice">{{ historyError }}</div><TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" /></div><div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div></section>
       <section v-else-if="view === 'registers'"><div class="card"><div class="section-head"><div><h2>Compressor data map</h2><p class="muted">The full catalog is a reference. Pilot telemetry scope is declared in the collector and shown here from that selection.</p></div></div><div class="toolbar"><input v-model="search" placeholder="Search name, address, metric…" @input="resetRegisterPage"><select v-model="scope" @change="resetRegisterPage"><option value="all">All catalog entries</option><option value="pilot">Pilot tracked points ({{ pilotTrackedCount }})</option></select><select v-model="category" @change="resetRegisterPage"><option value="">All categories</option><option v-for="item in categories" :key="item" :value="item">{{ item }}</option></select><span class="pill">{{ filteredRegisters.length }} definitions</span></div><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Documented / wire</th><th>Function</th><th>Unit</th><th>Pilot tracking</th><th>Catalog evidence</th></tr></thead><tbody><tr v-for="item in pagedRegisters" :key="item.key" @click="openRegister(item)"><td><strong>{{ item.key }}</strong></td><td>{{ item.description }}</td><td>{{ item.documented_address ?? item.address ?? '—' }} / {{ item.wire_address ?? '—' }}</td><td>{{ item.function_code }}</td><td>{{ item.unit || '—' }}</td><td>{{ trackingCadence(item) }}</td><td><span class="tag">{{ item.implementation_status || 'provisional' }}</span></td></tr></tbody></table></div><div class="toolbar"><button :disabled="page <= 1" @click="page--">Previous</button><span class="muted">Page {{ page }} of {{ pageCount }}</span><button :disabled="page >= pageCount" @click="page++">Next</button><span class="muted">Opening a row requests an on-demand, read-only preview.</span></div></div></section>
       <section v-else-if="view === 'diagnostics'"><div class="grid cols"><div class="card"><h2>Collector</h2><div class="kv"><div><small>Connection</small><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div><div><small>Collector</small><strong>{{ snapshot.collector?.running ? 'Running' : 'Stopped' }}</strong></div><div><small>Recording</small><strong>{{ snapshot.collector?.recording_enabled ? 'Enabled' : 'Disabled' }}</strong></div><div><small>Last update</small><strong>{{ snapshot.time ? formatTimestamp(snapshot.time) : '—' }}</strong></div></div></div><div class="card"><h2>Connection</h2><div class="kv"><div v-for="(value, key) in diagnostics.connection" :key="key"><small>{{ key }}</small><strong>{{ value }}</strong></div></div></div></div><div class="card"><h2>Database and catalog</h2><pre>{{ JSON.stringify({ database: diagnostics.database, catalog: diagnostics.catalog }, null, 2) }}</pre></div></section>
-      <section v-else-if="view === 'identity'"><div class="grid cols"><div class="card"><h2>In-scope compressor</h2><p class="muted">Configured asset identity used in telemetry batches.</p><div class="kv"><div><small>Name</small><strong>{{ settings.connection.compressor_name || 'Sullair SN5509V' }}</strong></div><div><small>Model</small><strong>{{ settings.connection.compressor_model || 'SN5509V 75 AC' }}</strong></div><div><small>Serial number</small><strong>{{ settings.connection.compressor_serial_number || '202202090013' }}</strong></div><div><small>Register profile</small><strong>STS</strong></div></div></div><div class="card"><h2>STS controller identity registers</h2><p class="muted">The current data map contains no STS controller identity register definitions. Compressor model and serial above come from configured asset metadata.</p><div v-if="identityRegisters.length" class="list"><div v-for="item in identityRegisters" :key="item.key" class="row" @click="openRegister(item)"><span>{{ item.description }} ({{ item.documented_address ?? item.address }})</span><strong>{{ item.key }}</strong></div></div><div v-else class="empty">No STS controller identity registers are cataloged.</div></div></div><div class="card"><h2>Other controller profile definitions</h2><p class="muted">These definitions are in the full catalog and data map; they are not assigned to this compressor's STS pilot profile.</p><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Address</th><th>Type</th><th>Catalog evidence</th></tr></thead><tbody><tr v-for="item in otherProfileIdentityRegisters" :key="item.key" @click="openRegister(item)"><td>{{ item.key }}</td><td>{{ item.description }}</td><td>{{ item.address }}</td><td>{{ item.raw_type || '—' }}</td><td>{{ item.implementation_status }}</td></tr><tr v-if="!otherProfileIdentityRegisters.length"><td colspan="5" class="empty">No other profile identity definitions are cataloged.</td></tr></tbody></table></div></div></section>
+      <section v-else-if="view === 'identity'"><div class="grid cols"><div class="card"><h2>In-scope compressor</h2><p class="muted">Configured asset identity used in telemetry batches.</p><div class="kv"><div><small>Name</small><strong>{{ settings.connection.compressor_name || 'Not set' }}</strong></div><div><small>Model</small><strong>{{ settings.connection.compressor_model || 'Not set' }}</strong></div><div><small>Serial number</small><strong>{{ settings.connection.compressor_serial_number || 'Not entered' }}</strong></div><div><small>Register profile</small><strong>STS</strong></div></div></div><div class="card"><h2>STS controller identity registers</h2><p class="muted">The current data map contains no STS controller identity register definitions. Compressor model and serial above come from configured asset metadata.</p><div v-if="identityRegisters.length" class="list"><div v-for="item in identityRegisters" :key="item.key" class="row" @click="openRegister(item)"><span>{{ item.description }} ({{ item.documented_address ?? item.address }})</span><strong>{{ item.key }}</strong></div></div><div v-else class="empty">No STS controller identity registers are cataloged.</div></div></div><div class="card"><h2>Other controller profile definitions</h2><p class="muted">These definitions are in the full catalog and data map; they are not assigned to this compressor's STS pilot profile.</p><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Address</th><th>Type</th><th>Catalog evidence</th></tr></thead><tbody><tr v-for="item in otherProfileIdentityRegisters" :key="item.key" @click="openRegister(item)"><td>{{ item.key }}</td><td>{{ item.description }}</td><td>{{ item.address }}</td><td>{{ item.raw_type || '—' }}</td><td>{{ item.implementation_status }}</td></tr><tr v-if="!otherProfileIdentityRegisters.length"><td colspan="5" class="empty">No other profile identity definitions are cataloged.</td></tr></tbody></table></div></div></section>
       <section v-else-if="view === 'delivery'"><div class="settings-grid"><div class="card status-card"><div class="eyebrow">Remote integration</div><div class="status-value">{{ deliveryState.label }}</div><div class="muted">Remote export is disabled by default and never changes controller values.</div></div><div class="card"><h2>Delivery configuration</h2><p class="muted">Configuration is supplied through the protected service environment so API credentials are never exposed in this dashboard.</p><div class="kv"><div><small>Endpoint</small><strong>{{ delivery.url || 'Not configured' }}</strong></div><div><small>Authentication</small><strong>{{ delivery.auth_mode || 'none' }}</strong></div><div><small>Credentials</small><strong>{{ delivery.credentials_configured ? 'Configured' : 'Not configured' }}</strong></div><div><small>Payload schema</small><strong>{{ delivery.payload_schema || '—' }}</strong></div><div><small>Batch size</small><strong>{{ delivery.batch_size || '—' }}</strong></div><div><small>TLS verification</small><strong>{{ delivery.verify_tls ? 'Enabled' : 'Disabled' }}</strong></div></div></div><div class="card"><h2>Queue health</h2><p class="muted">Completed local polls are queued before delivery so a temporary Wi-Fi or API outage does not discard data.</p><div class="kv"><div><small>Queued total</small><strong>{{ delivery.queue?.total || 0 }}</strong></div><div><small>Pending</small><strong>{{ delivery.queue?.pending || 0 }}</strong></div><div><small>Failed</small><strong>{{ delivery.queue?.failed || 0 }}</strong></div><div><small>Acknowledged</small><strong>{{ delivery.queue?.acknowledged || 0 }}</strong></div><div><small>Last success</small><strong>{{ delivery.last_success_at_utc ? formatTimestamp(delivery.last_success_at_utc) : 'None' }}</strong></div><div><small>Worker</small><strong>{{ delivery.worker_running ? 'Running' : 'Stopped' }}</strong></div></div><div v-if="delivery.backlog_state === 'growing' || delivery.backlog_state === 'warning'" class="queue-warning" role="status">Backlog warning: {{ (delivery.queue?.pending || 0) + (delivery.queue?.failed || 0) }} waiting; warning threshold is {{ delivery.backlog_warning_threshold }}. Failed events retry with bounded backoff, up to one hour.</div><div v-else-if="delivery.backlog_state === 'recovering'" class="queue-recovery" role="status">Backlog is recovering. The warning clears when the queue reaches {{ delivery.backlog_recovery_threshold }} or fewer events.</div><div v-else class="queue-recovery" role="status">Queue is below the backlog warning threshold of {{ delivery.backlog_warning_threshold }} waiting events.</div><div v-if="delivery.last_error" class="notice">{{ delivery.last_error }}</div></div><div class="card"><h2>Configuration notes</h2><p class="muted">The first version sends versioned JSON batches with optional bearer-token or API-key authentication. Set the endpoint and credentials in the service environment, then restart SullairLink to apply them.</p><p class="muted">The exporter is intentionally disabled until an endpoint is configured and enabled.</p></div></div></section>
-      <section v-else-if="view === 'settings'"><div class="settings-grid"><div class="card"><h2>Collection</h2><p class="muted">Runtime collector settings. Changes affect local polling only.</p><div class="form-grid"><label>Live poll interval (seconds)<input v-model.number="settings.collection.fast_interval_seconds" type="number" min="1" max="60"></label><label>Counter poll interval (seconds)<input v-model.number="settings.collection.counter_interval_seconds" type="number" min="10" max="3600"></label><label>Connection timeout (seconds)<input v-model.number="settings.collection.timeout_seconds" type="number" min="0.5" max="10" step="0.5"></label></div><button @click="saveSettings">{{ settingsLoading ? 'Applying…' : 'Apply collection settings' }}</button></div><div class="card"><h2>Recording and history</h2><p class="muted">Recording changes local SQLite storage only; it never writes to the compressor.</p><label class="switch"><span>Save data</span><input type="checkbox" v-model="settings.collection.recording_enabled"></label><div class="form-grid"><label>Retention period (days)<input v-model.number="settings.retention_days" type="number" min="1" max="3650"></label></div><div class="kv"><div><small>Database path</small><strong>{{ settings.database.path || '—' }}</strong></div><div><small>Database size</small><strong>{{ settings.database.size_bytes || 0 }} bytes</strong></div><div><small>Recorded observations</small><strong>{{ settings.database.tables?.register_observations || 0 }}</strong></div></div><button class="danger-action" @click="purgeHistory">Purge older history</button></div><div class="card"><h2>Display preferences</h2><p class="muted">Saved in this browser; they do not change controller values.</p><div class="form-grid"><label>Units<select v-model="displaySettings.unitSystem"><option value="imperial">Imperial</option><option value="metric">Metric</option></select></label><label>Temperature<select v-model="displaySettings.temperatureUnit"><option value="F">Fahrenheit (°F)</option><option value="C">Celsius (°C)</option></select></label><label>Time zone<input v-model="displaySettings.timeZone" type="text"></label><label>Decimal precision<input v-model.number="displaySettings.precision" type="number" min="0" max="4"></label><label>Stale-data threshold (seconds)<input v-model.number="displaySettings.staleSeconds" type="number" min="5" max="300"></label><label>Startup page<select v-model="displaySettings.startupView"><option v-for="item in views" :key="item" :value="item">{{ pageInfo[item][0] }}</option></select></label></div><button @click="saveDisplaySettings">Save display preferences</button></div><div class="card"><h2>Alarm behavior</h2><p class="muted">Alarm presentation preferences are local to this browser.</p><div class="form-grid"><label>Communication-failure delay (seconds)<input v-model.number="alarmSettings.communicationDelaySeconds" type="number" min="0" max="300"></label></div><label class="switch"><span>Show abnormal-condition banner</span><input type="checkbox" v-model="alarmSettings.bannerEnabled"></label><button @click="saveAlarmSettings">Save alarm preferences</button></div><div class="card"><h2>Connection profile</h2><p class="muted">Read-only profile. Use Refresh to test the current connection.</p><div class="kv"><div><small>Host</small><strong>{{ settings.connection.host || '—' }}</strong></div><div><small>Port</small><strong>{{ settings.connection.port || '—' }}</strong></div><div><small>Device ID</small><strong>{{ settings.connection.device_id || '—' }}</strong></div><div><small>Mode</small><strong>{{ settings.connection.mode || '—' }}</strong></div></div><button @click="refresh">Test connection</button></div></div><div v-if="settingsMessage" class="notice">{{ settingsMessage }}</div></section>
+      <section v-else-if="view === 'settings'">
+        <nav class="settings-tabs" aria-label="Settings sections">
+          <button v-for="item in settingsSections" :key="item.key" type="button" :aria-current="settingsSection === item.key ? 'page' : undefined" :class="{ active: settingsSection === item.key }" @click="settingsSection = item.key">{{ item.label }}</button>
+        </nav>
+
+        <div v-if="settingsSection === 'equipment'" class="settings-grid">
+          <div class="card">
+            <h2>Compressor identity</h2>
+            <p class="muted">Enter the compressor nameplate information. These values are saved on this Pi and sent with telemetry; they are not read from the controller.</p>
+            <div class="form-grid">
+              <label>Asset name<input v-model="identityForm.name" type="text" maxlength="120" required></label>
+              <label>Model<input v-model="identityForm.model" type="text" maxlength="120"></label>
+              <label>Nameplate serial number<input v-model="identityForm.serial_number" type="text" maxlength="80"></label>
+            </div>
+            <button :disabled="settingsLoading || !identityForm.name.trim()" @click="saveIdentity">{{ settingsLoading ? 'Saving...' : 'Save compressor identity' }}</button>
+          </div>
+          <div class="card">
+            <h2>Controller connection</h2>
+            <p class="muted">Read-only connection profile for this Pi.</p>
+            <div class="kv">
+              <div><small>Host</small><strong>{{ settings.connection.host || '-' }}</strong></div>
+              <div><small>Port</small><strong>{{ settings.connection.port || '-' }}</strong></div>
+              <div><small>Device ID</small><strong>{{ settings.connection.device_id || '-' }}</strong></div>
+              <div><small>Profile</small><strong>{{ settings.connection.register_profile || '-' }}</strong></div>
+            </div>
+            <button @click="refresh">Test connection</button>
+          </div>
+        </div>
+
+        <div v-else-if="settingsSection === 'collection'" class="settings-grid">
+          <div class="card">
+            <h2>Collection</h2><p class="muted">Runtime collector settings. Changes affect local polling only.</p>
+            <div class="form-grid">
+              <label>Live poll interval (seconds)<input v-model.number="settings.collection.fast_interval_seconds" type="number" min="1" max="60"></label>
+              <label>Counter poll interval (seconds)<input v-model.number="settings.collection.counter_interval_seconds" type="number" min="10" max="3600"></label>
+              <label>Connection timeout (seconds)<input v-model.number="settings.collection.timeout_seconds" type="number" min="0.5" max="10" step="0.5"></label>
+            </div>
+            <button @click="saveSettings">{{ settingsLoading ? 'Applying...' : 'Apply collection settings' }}</button>
+          </div>
+          <div class="card">
+            <h2>Recording and history</h2><p class="muted">Recording changes local SQLite storage only; it never writes to the compressor.</p>
+            <label class="switch"><span>Save data</span><input type="checkbox" v-model="settings.collection.recording_enabled"></label>
+            <div class="form-grid"><label>Retention period (days)<input v-model.number="settings.retention_days" type="number" min="1" max="3650"></label></div>
+            <div class="kv">
+              <div><small>Database path</small><strong>{{ settings.database.path || '-' }}</strong></div>
+              <div><small>Database size</small><strong>{{ settings.database.size_bytes || 0 }} bytes</strong></div>
+              <div><small>Recorded observations</small><strong>{{ settings.database.tables?.register_observations || 0 }}</strong></div>
+            </div>
+            <button class="danger-action" @click="purgeHistory">Purge older history</button>
+          </div>
+        </div>
+
+        <div v-else-if="settingsSection === 'display'" class="settings-grid">
+          <div class="card">
+            <h2>Display preferences</h2><p class="muted">Saved in this browser; they do not change controller values.</p>
+            <div class="form-grid">
+              <label>Units<select v-model="displaySettings.unitSystem"><option value="imperial">Imperial</option><option value="metric">Metric</option></select></label>
+              <label>Temperature<select v-model="displaySettings.temperatureUnit"><option value="F">Fahrenheit (F)</option><option value="C">Celsius (C)</option></select></label>
+              <label>Time zone<input v-model="displaySettings.timeZone" type="text"></label>
+              <label>Decimal precision<input v-model.number="displaySettings.precision" type="number" min="0" max="4"></label>
+              <label>Stale-data threshold (seconds)<input v-model.number="displaySettings.staleSeconds" type="number" min="5" max="300"></label>
+              <label>Startup page<select v-model="displaySettings.startupView"><option v-for="item in views" :key="item" :value="item">{{ pageInfo[item][0] }}</option></select></label>
+            </div>
+            <button @click="saveDisplaySettings">Save display preferences</button>
+          </div>
+        </div>
+
+        <div v-else class="settings-grid">
+          <div class="card">
+            <h2>Alarm behavior</h2><p class="muted">Alarm presentation preferences are local to this browser.</p>
+            <div class="form-grid"><label>Communication-failure delay (seconds)<input v-model.number="alarmSettings.communicationDelaySeconds" type="number" min="0" max="300"></label></div>
+            <label class="switch"><span>Show abnormal-condition banner</span><input type="checkbox" v-model="alarmSettings.bannerEnabled"></label>
+            <button @click="saveAlarmSettings">Save alarm preferences</button>
+          </div>
+        </div>
+        <div v-if="settingsMessage" class="notice" role="status">{{ settingsMessage }}</div>
+      </section>
       <section v-else-if="view === 'updates'">
         <div class="card">
           <div class="section-head">

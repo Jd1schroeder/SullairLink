@@ -362,9 +362,6 @@ class SullairDatabase:
                      created_at_utc, updated_at_utc)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(host, port, device_id) DO UPDATE SET
-                    name=excluded.name,
-                    model=COALESCE(excluded.model, compressors.model),
-                    serial_number=COALESCE(excluded.serial_number, compressors.serial_number),
                     updated_at_utc=excluded.updated_at_utc
                 """,
                 (name, host, port, device_id, model, serial_number, now, now),
@@ -396,6 +393,30 @@ class SullairDatabase:
             "model": row["model"],
             "serial_number": row["serial_number"],
         }
+
+    def update_compressor_identity(
+        self,
+        compressor_id: int,
+        *,
+        name: str,
+        model: str | None,
+        serial_number: str | None,
+    ) -> dict[str, Any]:
+        """Persist user-entered compressor identity without contacting hardware."""
+
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE compressors
+                SET name=?, model=?, serial_number=?, updated_at_utc=?
+                WHERE id=?
+                """,
+                (name, model, serial_number, utc_now(), compressor_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(f"Unknown compressor id: {compressor_id}")
+            connection.commit()
+        return self.compressor_identity(compressor_id)
 
     def operator_labels(self) -> dict[str, str]:
         """Return database-backed operator terminology overrides."""

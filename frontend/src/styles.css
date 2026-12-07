@@ -489,6 +489,22 @@ section[v-if="view === 'alarms'"] .section-head .pill {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
+.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-tabs button[aria-current="page"] {
+  border-color: var(--cyan);
+  background: var(--cyan);
+  color: var(--color-on-status);
+}
+.settings-tabs button[aria-current="page"]:hover {
+  border-color: var(--cyan);
+}
 .settings-grid .card h2 {
   margin-top: 0;
 }

@@ -240,9 +240,48 @@ def history_available_payload():
     return {'registers': DATABASE.history_counts(compressor_id=COLLECTOR.compressor_id)}
 
 
+def configured_compressor_identity() -> dict[str, Any]:
+    """Return persisted asset identity, falling back to startup defaults."""
+
+    if COLLECTOR.compressor_id is None:
+        return {
+            'id': None,
+            'name': COMPRESSOR_NAME,
+            'model': COMPRESSOR_MODEL,
+            'serial_number': COMPRESSOR_SERIAL_NUMBER,
+        }
+    return DATABASE.compressor_identity(COLLECTOR.compressor_id)
+
+
+def update_compressor_identity_payload(body: dict[str, Any]) -> dict[str, Any]:
+    """Validate and persist user-entered compressor identity."""
+
+    if COLLECTOR.compressor_id is None:
+        raise ValueError('Collector has not initialized a compressor record')
+    fields = {}
+    for key, limit in (('name', 120), ('model', 120), ('serial_number', 80)):
+        value = body.get(key, '')
+        if not isinstance(value, str):
+            raise ValueError(f'{key} must be text')
+        value = value.strip()
+        if len(value) > limit:
+            raise ValueError(f'{key} must be {limit} characters or fewer')
+        if key == 'name' and not value:
+            raise ValueError('Compressor name is required')
+        fields[key] = value or None
+    identity = DATABASE.update_compressor_identity(
+        COLLECTOR.compressor_id,
+        name=fields['name'],
+        model=fields['model'],
+        serial_number=fields['serial_number'],
+    )
+    return {'identity': identity}
+
+
 def diagnostics_payload():
     """Return collector, database, catalog, and connection diagnostics."""
 
+    identity = configured_compressor_identity()
     return {
         'snapshot': COLLECTOR.snapshot(),
         'database': DATABASE.table_counts(),
@@ -252,9 +291,9 @@ def diagnostics_payload():
             'host': COMPRESSOR_IP,
             'port': MODBUS_PORT,
             'device_id': DEVICE_ID,
-            'compressor_name': COMPRESSOR_NAME,
-            'compressor_model': COMPRESSOR_MODEL,
-            'compressor_serial_number': COMPRESSOR_SERIAL_NUMBER,
+            'compressor_name': identity['name'],
+            'compressor_model': identity['model'],
+            'compressor_serial_number': identity['serial_number'],
             'mode': 'read-only Modbus TCP',
         },
     }
@@ -311,6 +350,7 @@ def settings_payload():
     """Return editable runtime settings and read-only connection/database facts."""
 
     database_path = Path(DATABASE.path)
+    identity = configured_compressor_identity()
     return {
         'collection': COLLECTOR.collection_settings(),
         'connection': {
@@ -318,9 +358,10 @@ def settings_payload():
             'port': MODBUS_PORT,
             'device_id': DEVICE_ID,
             'mode': 'read-only Modbus TCP',
-            'compressor_name': COMPRESSOR_NAME,
-            'compressor_model': COMPRESSOR_MODEL,
-            'compressor_serial_number': COMPRESSOR_SERIAL_NUMBER,
+            'compressor_name': identity['name'],
+            'compressor_model': identity['model'],
+            'compressor_serial_number': identity['serial_number'],
+            'compressor_id': identity['id'],
             'register_profile': 'STS',
         },
         'database': {
@@ -435,6 +476,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/settings':
                 payload = json.dumps(settings_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
+            elif path == '/api/identity':
+                payload = json.dumps({'identity': configured_compressor_identity()}).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
             elif path == '/api/operator-labels':
                 payload = json.dumps(operator_labels_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
@@ -516,6 +560,8 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(settings.get('recording_enabled'), bool):
                     COLLECTOR.set_recording_enabled(settings['recording_enabled'])
                 payload = json.dumps(settings_payload()).encode('utf-8')
+            elif parsed.path == '/api/identity':
+                payload = json.dumps(update_compressor_identity_payload(body)).encode('utf-8')
             elif parsed.path == '/api/operator-labels':
                 labels = body.get('labels')
                 if not isinstance(labels, dict):
