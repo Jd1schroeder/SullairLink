@@ -43,6 +43,7 @@ const LIVE_REFRESH_MS = 5000
 let metadataLoaded = false
 let refreshActive = false
 let updatePollTimer: number | undefined
+let reloadAfterUpdate = false
 
 const updateBusy = computed(() => ['checking', 'updating', 'restarting'].includes(updateStatus.value.state || ''))
 
@@ -187,6 +188,12 @@ function startUpdatePolling() {
   updatePollTimer = window.setInterval(async () => {
     try {
       updateStatus.value = await api<SoftwareUpdateStatus>('/api/update')
+      if (reloadAfterUpdate && updateStatus.value.state === 'complete') {
+        reloadAfterUpdate = false
+        window.setTimeout(() => window.location.reload(), 500)
+        return
+      }
+      if (reloadAfterUpdate && updateStatus.value.state === 'error') reloadAfterUpdate = false
       if (!updateBusy.value && updatePollTimer !== undefined) {
         window.clearInterval(updatePollTimer)
         updatePollTimer = undefined
@@ -204,6 +211,7 @@ async function requestSoftwareUpdate(action: 'check' | 'install') {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action }),
     })
+    reloadAfterUpdate = action === 'install' && ['updating', 'restarting'].includes(updateStatus.value.state || '')
     if (updateBusy.value) startUpdatePolling()
   } catch (error) {
     updateStatus.value = { ...updateStatus.value, state: 'error', message: action === 'check' ? 'Could not check for updates.' : 'Could not start update.', detail: String(error) }
