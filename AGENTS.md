@@ -15,5 +15,12 @@ Project conventions:
 - Run `npm.cmd run typecheck` and `npm.cmd run build` from `frontend/` after
   frontend changes.
 - Run Python tests with `PYTHONPATH=src;.` from the repository root.
+- Keep VS Code Python analysis at the workspace setting `basic` in
+  `.vscode/settings.json`; do not override it with a stricter personal mode
+  for this repository unless the resulting diagnostics are addressed.
+- Give empty collections an explicit element type (for example,
+  `chars: list[int] = []`) so Pylance does not propagate `Unknown` through
+  later operations. Fix typing at the source instead of suppressing analyzer
+  diagnostics inline.
 - Do not commit secrets, local databases, virtual environments, or temporary
   files.

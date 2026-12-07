@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-from typing import Iterable, Iterator, Sequence
+from typing import Iterator, Sequence
 
 
 SPECIFICATION = "Sullair STS Modbus Specification 02250236-348"
@@ -169,7 +169,7 @@ class RegisterDefinition:
             }
 
         if self.decoder == "ascii_text":
-            chars = []
+            chars: list[int] = []
             for word in raw_registers:
                 if word > 0xFF:
                     chars.extend((word >> 8, word & 0xFF))

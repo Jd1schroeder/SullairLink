@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 
 import { api, type Catalog, type DeliveryStatus, type Observation, type RegisterDefinition, type Snapshot, type SoftwareUpdateStatus } from './api'
 import OperatorTerminology from './components/OperatorTerminology.vue'
 import DeliverySettings from './components/DeliverySettings.vue'
+import RegisterExplorer from './components/RegisterExplorer.vue'
 
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
@@ -34,11 +35,6 @@ const historyCounts = ref<Record<string, number>>({})
 const historyError = ref('')
 const selected = ref<RegisterDefinition | null>(null)
 const livePreview = ref<Record<string, any> | null>(null)
-const search = ref('')
-const category = ref('')
-const scope = ref('all')
-const page = ref(1)
-const pageSize = 50
 const loading = ref(false)
 const previewLoading = ref(false)
 const dataError = ref('')
@@ -87,19 +83,6 @@ const alarmItems = computed(() => [
   ...(!connected.value ? [{ severity: 'warning', title: 'Communication unavailable', detail: 'No live values can be confirmed from the controller.' }] : []),
   ...(faultActive.value ? [{ severity: 'critical', title: 'Active controller fault', detail: `Fault code ${snapshot.value.values?.fault?.value}` }] : []),
 ])
-const categories = computed(() => [...new Set(catalog.value.registers.map((x) => x.category).filter(Boolean))].sort())
-const filteredRegisters = computed(() => catalog.value.registers.filter((item) => {
-  const haystack = JSON.stringify(item).toLowerCase()
-  return (!search.value || haystack.includes(search.value.toLowerCase())) &&
-    (!category.value || item.category === category.value) &&
-    (scope.value !== 'pilot' || !!item.pilot_tracking)
-}))
-const pageCount = computed(() => Math.max(1, Math.ceil(filteredRegisters.value.length / pageSize)))
-const pilotTrackedCount = computed(() => catalog.value.registers.filter((item) => !!item.pilot_tracking).length)
-const pagedRegisters = computed(() => {
-  const start = (page.value - 1) * pageSize
-  return filteredRegisters.value.slice(start, start + pageSize)
-})
 const trendDefinitions = computed(() => catalog.value.registers.filter((x) => (x.unit || x.metric) && (historyCounts.value[x.key] || 0) > 0))
 const trendKey = ref('')
 const trendDefinition = computed(() => trendDefinitions.value.find((x) => x.key === trendKey.value))
@@ -169,11 +152,6 @@ function contextValue(item: RegisterDefinition) {
   return item.pilot_dashboard_key === 'fault' ? faultLabel.value : value(item.pilot_dashboard_key || item.key)
 }
 function label(key: string, fallback: string) { return operatorLabels.value[key] || fallback }
-function trackingCadence(item: RegisterDefinition) {
-  if (item.pilot_tracking === 'process_status') return `Process/status · ${settings.value.collection.fast_interval_seconds || 30} s`
-  if (item.pilot_tracking === 'counter') return `Counter · ${Math.round((settings.value.collection.counter_interval_seconds || 300) / 60)} min`
-  return 'Not in pilot feed'
-}
 function counter(key: string) {
   const item = snapshot.value.counters?.[key]
   if (!item) return '—'
@@ -396,7 +374,6 @@ async function loadHistory() {
 async function toggleLogging(enabled: boolean) { snapshot.value = await api<Snapshot>('/api/logging', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }) }
 async function openRegister(item: RegisterDefinition) { selected.value = item; livePreview.value = null; previewLoading.value = true; try { livePreview.value = await api<Record<string, any>>(`/api/register-preview?key=${encodeURIComponent(item.key)}`) } finally { previewLoading.value = false } }
 function closeModal() { selected.value = null; livePreview.value = null }
-function resetRegisterPage() { page.value = 1 }
 
 function handleHashChange() {
   const requested = location.hash.slice(1)
@@ -444,6 +421,13 @@ onBeforeUnmount(() => {
     <main class="main"><header class="top"><div><div class="eyebrow">Sullair compressor</div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="top-actions"><span class="pill" :class="connected ? 'ok' : 'offline'">{{ connected ? 'Connected' : 'Communication offline' }}</span><button @click="refresh">{{ loading ? 'Refreshing…' : 'Refresh' }}</button></div></header>
       <div v-if="dataError" class="notice">{{ dataError }}</div>
       <div v-if="alarmItems.length" class="alarm-banner" role="status"><div><strong>{{ alarmItems.length }} abnormal condition{{ alarmItems.length === 1 ? '' : 's' }}</strong><span>{{ alarmItems[0].title }} · {{ alarmItems[0].detail }}</span></div><button class="alarm-link" @click="setView('alarms')">Open alarm summary</button></div>
+      <RegisterExplorer
+        v-show="view === 'registers'"
+        :registers="catalog.registers"
+        :fast-interval-seconds="settings.collection.fast_interval_seconds"
+        :counter-interval-seconds="settings.collection.counter_interval_seconds"
+        @select="openRegister"
+      />
       <section v-if="view === 'alarms'"><div class="card"><div class="section-head"><div><div class="eyebrow">Level 1 alarm summary</div><h2>Active abnormal conditions</h2></div><span class="pill" :class="alarmItems.length ? 'alarm' : 'ok'">{{ alarmItems.length ? `${alarmItems.length} active` : 'No active alarms' }}</span></div><div v-if="alarmItems.length" class="alarm-list"><div v-for="item in alarmItems" :key="item.title" class="alarm-row" :class="item.severity"><span class="alarm-symbol">{{ item.severity === 'critical' ? '!' : '⚠' }}</span><div><strong>{{ item.title }}</strong><p>{{ item.detail }}</p><small>Review controller communication and the source register before taking action.</small></div></div></div><div v-else class="empty"><h3>Normal monitoring state</h3><p>No controller fault or communication failure is currently reported.</p></div></div></section>
       <section v-if="view === 'overview'">
         <div class="card status-card">
@@ -486,7 +470,6 @@ onBeforeUnmount(() => {
         </div>
       </section>
       <section v-else-if="view === 'trends'"><div v-if="trendDefinitions.length" class="toolbar"><select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ item.description || item.key }} ({{ historyCounts[item.key] }} samples)</option></select><button @click="loadHistory">Load history</button></div><div v-if="trendDefinitions.length" class="card"><div class="section-head"><h2>{{ trendDefinition?.description || 'Trend' }}</h2><span class="muted">{{ history.length }} samples</span></div><div v-if="historyError" class="notice">{{ historyError }}</div><TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" /></div><div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div></section>
-      <section v-else-if="view === 'registers'"><div class="card"><div class="section-head"><div><h2>Compressor data map</h2><p class="muted">The full catalog is a reference. Pilot telemetry scope is declared in the collector and shown here from that selection.</p></div></div><div class="toolbar"><input v-model="search" placeholder="Search name, address, metric…" @input="resetRegisterPage"><select v-model="scope" @change="resetRegisterPage"><option value="all">All catalog entries</option><option value="pilot">Pilot tracked points ({{ pilotTrackedCount }})</option></select><select v-model="category" @change="resetRegisterPage"><option value="">All categories</option><option v-for="item in categories" :key="item" :value="item">{{ item }}</option></select><span class="pill">{{ filteredRegisters.length }} definitions</span></div><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Documented / wire</th><th>Function</th><th>Unit</th><th>Pilot tracking</th><th>Catalog evidence</th></tr></thead><tbody><tr v-for="item in pagedRegisters" :key="item.key" @click="openRegister(item)"><td><strong>{{ item.key }}</strong></td><td>{{ item.description }}</td><td>{{ item.documented_address ?? item.address ?? '—' }} / {{ item.wire_address ?? '—' }}</td><td>{{ item.function_code }}</td><td>{{ item.unit || '—' }}</td><td>{{ trackingCadence(item) }}</td><td><span class="tag">{{ item.implementation_status || 'provisional' }}</span></td></tr></tbody></table></div><div class="toolbar"><button :disabled="page <= 1" @click="page--">Previous</button><span class="muted">Page {{ page }} of {{ pageCount }}</span><button :disabled="page >= pageCount" @click="page++">Next</button><span class="muted">Opening a row requests an on-demand, read-only preview.</span></div></div></section>
       <section v-else-if="view === 'diagnostics'"><div class="grid cols"><div class="card"><h2>Collector</h2><div class="kv"><div><small>Connection</small><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div><div><small>Collector</small><strong>{{ snapshot.collector?.running ? 'Running' : 'Stopped' }}</strong></div><div><small>Recording</small><strong>{{ snapshot.collector?.recording_enabled ? 'Enabled' : 'Disabled' }}</strong></div><div><small>Last update</small><strong>{{ snapshot.time ? formatTimestamp(snapshot.time) : '—' }}</strong></div></div></div><div class="card"><h2>Connection</h2><div class="kv"><div v-for="(value, key) in diagnostics.connection" :key="key"><small>{{ key }}</small><strong>{{ value }}</strong></div></div></div></div><div class="card"><h2>Database and catalog</h2><pre>{{ JSON.stringify({ database: diagnostics.database, catalog: diagnostics.catalog }, null, 2) }}</pre></div></section>
       <section v-else-if="view === 'identity'"><div class="grid cols"><div class="card"><h2>In-scope compressor</h2><p class="muted">Configured asset identity used in telemetry batches.</p><div class="kv"><div><small>Name</small><strong>{{ settings.connection.compressor_name || 'Not set' }}</strong></div><div><small>Model</small><strong>{{ settings.connection.compressor_model || 'Not set' }}</strong></div><div><small>Serial number</small><strong>{{ settings.connection.compressor_serial_number || 'Not entered' }}</strong></div><div><small>Register profile</small><strong>STS</strong></div></div></div><div class="card"><h2>STS controller identity registers</h2><p class="muted">The current data map contains no STS controller identity register definitions. Compressor model and serial above come from configured asset metadata.</p><div v-if="identityRegisters.length" class="list"><div v-for="item in identityRegisters" :key="item.key" class="row" @click="openRegister(item)"><span>{{ item.description }} ({{ item.documented_address ?? item.address }})</span><strong>{{ item.key }}</strong></div></div><div v-else class="empty">No STS controller identity registers are cataloged.</div></div></div><div class="card"><h2>Other controller profile definitions</h2><p class="muted">These definitions are in the full catalog and data map; they are not assigned to this compressor's STS pilot profile.</p><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Address</th><th>Type</th><th>Catalog evidence</th></tr></thead><tbody><tr v-for="item in otherProfileIdentityRegisters" :key="item.key" @click="openRegister(item)"><td>{{ item.key }}</td><td>{{ item.description }}</td><td>{{ item.address }}</td><td>{{ item.raw_type || '—' }}</td><td>{{ item.implementation_status }}</td></tr><tr v-if="!otherProfileIdentityRegisters.length"><td colspan="5" class="empty">No other profile identity definitions are cataloged.</td></tr></tbody></table></div></div></section>
       <section v-else-if="view === 'settings'">
