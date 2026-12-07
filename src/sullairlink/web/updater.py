@@ -16,7 +16,7 @@ from typing import Any, Callable
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 _UNSET = object()
 AUTOMATIC_CHECK_INITIAL_DELAY_SECONDS = 60
-AUTOMATIC_CHECK_INTERVAL_SECONDS = 6 * 60 * 60
+AUTOMATIC_CHECK_INTERVAL_SECONDS = 60 * 60
 
 
 class SoftwareUpdater:

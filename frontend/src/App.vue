@@ -399,7 +399,7 @@ onBeforeUnmount(() => {
             <span class="pill" :class="updateStatus.state === 'error' ? 'alarm' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'ok' : 'offline'">{{ updateBusy ? 'In progress' : updateStatus.state === 'error' ? 'Needs attention' : updateStatus.state === 'available' ? 'Update available' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'Up to date' : 'Not checked' }}</span>
           </div>
           <p class="muted">Check GitHub’s main branch to compare versions. Installing an update restarts SullairLink and briefly pauses monitoring; it does not write to the compressor.</p>
-          <p v-if="updateStatus.supported" class="muted">The Pi checks for updates automatically every six hours. Updates are never installed automatically.</p>
+          <p v-if="updateStatus.supported" class="muted">The Pi checks for updates automatically every hour. Updates are never installed automatically.</p>
           <p v-if="updateStatus.last_checked_at" class="muted">Last successful check: {{ formatCommitDate(updateStatus.last_checked_at) }}</p>
           <div class="version-grid">
             <div class="version-panel">
