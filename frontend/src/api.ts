@@ -57,6 +57,16 @@ export type DeliveryStatus = {
   queue?: { total?: number; pending?: number; failed?: number; sent?: number; acknowledged?: number }
 }
 
+export type SoftwareUpdateStatus = {
+  supported?: boolean
+  state?: 'idle' | 'checking' | 'updating' | 'up_to_date' | 'restarting' | 'complete' | 'error'
+  stage?: string
+  message?: string
+  detail?: string
+  commit?: string
+  reason?: string
+}
+
 export async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options)
   if (!response.ok) throw new Error(`HTTP ${response.status}`)

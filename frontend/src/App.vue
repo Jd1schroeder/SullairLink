@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
-import { api, type Catalog, type DeliveryStatus, type Observation, type RegisterDefinition, type Snapshot } from './api'
+import { api, type Catalog, type DeliveryStatus, type Observation, type RegisterDefinition, type Snapshot, type SoftwareUpdateStatus } from './api'
 import OperatorTerminology from './components/OperatorTerminology.vue'
 import DeliverySettings from './components/DeliverySettings.vue'
 
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
-type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'diagnostics' | 'identity' | 'settings' | 'delivery'
-const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'diagnostics', 'identity', 'settings', 'delivery']
+type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'diagnostics' | 'identity' | 'settings' | 'delivery' | 'updates'
+const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'diagnostics', 'identity', 'settings', 'delivery', 'updates']
 const view = ref<View>((location.hash.slice(1) as View) || 'overview')
 const snapshot = ref<Snapshot>({})
 const catalog = ref<Catalog>({ registers: [] })
 const diagnostics = ref<Record<string, any>>({})
 const delivery = ref<DeliveryStatus>({})
+const updateStatus = ref<SoftwareUpdateStatus>({ state: 'idle' })
 const history = ref<Observation[]>([])
 const historyCounts = ref<Record<string, number>>({})
 const historyError = ref('')
@@ -41,6 +42,9 @@ let liveRequestActive = false
 const LIVE_REFRESH_MS = 5000
 let metadataLoaded = false
 let refreshActive = false
+let updatePollTimer: number | undefined
+
+const updateBusy = computed(() => ['checking', 'updating', 'restarting'].includes(updateStatus.value.state || ''))
 
 const pageInfo: Record<View, [string, string]> = {
   overview: ['Overview', 'Live operating condition and recent activity'],
@@ -51,6 +55,7 @@ const pageInfo: Record<View, [string, string]> = {
   identity: ['Identity', 'Configured compressor and applicable controller profile'],
   settings: ['Settings', 'Collection behavior and connection profile'],
   delivery: ['Data delivery', 'Remote API export health and queue status'],
+  updates: ['Software update', 'Update SullairLink on this Pi'],
 }
 const title = computed(() => pageInfo[view.value][0])
 const subtitle = computed(() => pageInfo[view.value][1])
@@ -92,7 +97,26 @@ const deliveryState = computed(() => {
   return { label: 'Ready', className: 'ok' }
 })
 
-function setView(next: View) { view.value = next; location.hash = next; if (next === 'trends' && !history.value.length) loadHistory() }
+function setView(next: View) {
+  view.value = next
+  location.hash = next
+  if (next === 'trends' && !history.value.length) loadHistory()
+  if (next === 'updates') loadUpdateStatus()
+}
+function formatTimestamp(value: unknown) {
+  if (typeof value !== 'string' || !value) return value ?? '—'
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return value
+  const options: Intl.DateTimeFormatOptions = {
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+  }
+  try {
+    return new Intl.DateTimeFormat('en-US', { ...options, timeZone: displaySettings.value.timeZone }).format(date)
+  } catch {
+    return new Intl.DateTimeFormat('en-US', options).format(date)
+  }
+}
 function formatNumber(raw: unknown) {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return raw ?? '—'
   return raw.toFixed(1)
@@ -150,6 +174,42 @@ async function refresh() {
     if (view.value === 'trends') await loadHistory()
   } catch (error) { dataError.value = String(error) } finally { loading.value = false; refreshActive = false }
 }
+async function loadUpdateStatus() {
+  try {
+    updateStatus.value = await api<SoftwareUpdateStatus>('/api/update')
+    if (updateBusy.value) startUpdatePolling()
+  } catch (error) {
+    updateStatus.value = { state: 'error', supported: false, message: String(error) }
+  }
+}
+function startUpdatePolling() {
+  if (updatePollTimer !== undefined) return
+  updatePollTimer = window.setInterval(async () => {
+    try {
+      updateStatus.value = await api<SoftwareUpdateStatus>('/api/update')
+      if (!updateBusy.value && updatePollTimer !== undefined) {
+        window.clearInterval(updatePollTimer)
+        updatePollTimer = undefined
+      }
+    } catch {
+      // Keep the last progress message visible while systemd restarts the service.
+    }
+  }, 1500)
+}
+async function updateSoftware() {
+  if (!window.confirm('Check GitHub for updates, install them, and restart SullairLink? Live monitoring will pause briefly. This update does not write to the compressor.')) return
+  updateStatus.value = { ...updateStatus.value, state: 'checking', message: 'Starting update…', detail: '' }
+  try {
+    updateStatus.value = await api<SoftwareUpdateStatus>('/api/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    if (updateBusy.value) startUpdatePolling()
+  } catch (error) {
+    updateStatus.value = { ...updateStatus.value, state: 'error', message: 'Could not start update.', detail: String(error) }
+  }
+}
 async function refreshLiveSnapshot() {
   if (liveRequestActive) return
   liveRequestActive = true
@@ -205,24 +265,32 @@ async function openRegister(item: RegisterDefinition) { selected.value = item; l
 function closeModal() { selected.value = null; livePreview.value = null }
 function resetRegisterPage() { page.value = 1 }
 
-function handleHashChange() { const next = location.hash.slice(1) as View; if (views.includes(next)) view.value = next }
+function handleHashChange() {
+  const next = location.hash.slice(1) as View
+  if (views.includes(next)) {
+    view.value = next
+    if (next === 'updates') loadUpdateStatus()
+  }
+}
 
 onMounted(() => {
   try { displaySettings.value = { ...displaySettings.value, ...JSON.parse(localStorage.getItem('sullairlink.display') || '{}') }; alarmSettings.value = { ...alarmSettings.value, ...JSON.parse(localStorage.getItem('sullairlink.alarm') || '{}') } } catch {}
   window.addEventListener('hashchange', handleHashChange)
   refresh()
+  if (view.value === 'updates') loadUpdateStatus()
   liveTimer = window.setInterval(refreshLiveSnapshot, LIVE_REFRESH_MS)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('hashchange', handleHashChange)
   if (liveTimer !== undefined) window.clearInterval(liveTimer)
+  if (updatePollTimer !== undefined) window.clearInterval(updatePollTimer)
 })
 </script>
 
 <template>
   <div class="shell">
-    <aside class="side"><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div><nav><a v-for="item in views" :key="item" :class="{ active: view === item }" :href="`#${item}`">{{ pageInfo[item][0] }}</a></nav><div class="side-foot"><span class="dot" :class="{ ok: connected }"></span>{{ connected ? 'Connected' : 'Offline' }}<br><span>{{ snapshot.time || 'No data yet' }}</span></div></aside>
+    <aside class="side"><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div><nav><a v-for="item in views" :key="item" :class="{ active: view === item }" :href="`#${item}`">{{ pageInfo[item][0] }}</a></nav><div class="side-foot"><span class="dot" :class="{ ok: connected }"></span>{{ connected ? 'Connected' : 'Offline' }}<br><span>{{ formatTimestamp(snapshot.time || '') || 'No data yet' }}</span></div></aside>
     <main class="main"><header class="top"><div><div class="eyebrow">Sullair compressor</div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="top-actions"><span class="pill" :class="connected ? 'ok' : 'offline'">{{ connected ? 'Connected' : 'Communication offline' }}</span><button @click="refresh">{{ loading ? 'Refreshing…' : 'Refresh' }}</button></div></header>
       <div v-if="dataError" class="notice">{{ dataError }}</div>
       <div v-if="alarmItems.length" class="alarm-banner" role="status"><div><strong>{{ alarmItems.length }} abnormal condition{{ alarmItems.length === 1 ? '' : 's' }}</strong><span>{{ alarmItems[0].title }} · {{ alarmItems[0].detail }}</span></div><button class="alarm-link" @click="setView('alarms')">Open alarm summary</button></div>
@@ -237,7 +305,7 @@ onBeforeUnmount(() => {
             </div>
             <span class="pill" :class="connected ? 'ok' : 'offline'">{{ connected ? 'Connected' : 'Communication offline' }}</span>
           </div>
-          <div class="muted">Last sample: {{ snapshot.time || 'Waiting for first poll' }} | Process/status every {{ settings.collection.fast_interval_seconds || 30 }} seconds | Counters every {{ Math.round((settings.collection.counter_interval_seconds || 300) / 60) }} minutes</div>
+          <div class="muted">Last sample: {{ snapshot.time ? formatTimestamp(snapshot.time) : 'Waiting for first poll' }} | Process/status every {{ settings.collection.fast_interval_seconds || 30 }} seconds | Counters every {{ Math.round((settings.collection.counter_interval_seconds || 300) / 60) }} minutes</div>
         </div>
         <div class="context-strip">
           <div><span class="context-label">Controller communication</span><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div>
@@ -248,7 +316,7 @@ onBeforeUnmount(() => {
           <div v-for="item in liveMetrics" :key="item.key" class="card">
             <div class="metric-label">{{ label(item.pilot_dashboard_key || item.key, item.pilot_display_label || item.description || item.key) }}</div>
             <div class="metric-value">{{ value(item.pilot_dashboard_key || item.key) }}</div>
-            <div class="metric-meta">Sampled every {{ settings.collection.fast_interval_seconds || 30 }} seconds | {{ snapshot.time || 'Waiting for data' }}</div>
+            <div class="metric-meta">Sampled every {{ settings.collection.fast_interval_seconds || 30 }} seconds | {{ snapshot.time ? formatTimestamp(snapshot.time) : 'Waiting for data' }}</div>
           </div>
         </div>
         <div class="grid cols overview-secondary-grid">
@@ -273,10 +341,11 @@ onBeforeUnmount(() => {
       </section>
       <section v-else-if="view === 'trends'"><div v-if="trendDefinitions.length" class="toolbar"><select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ item.description || item.key }} ({{ historyCounts[item.key] }} samples)</option></select><button @click="loadHistory">Load history</button></div><div v-if="trendDefinitions.length" class="card"><div class="section-head"><h2>{{ trendDefinition?.description || 'Trend' }}</h2><span class="muted">{{ history.length }} samples</span></div><div v-if="historyError" class="notice">{{ historyError }}</div><TrendChart :observations="history" :unit="trendDefinition?.unit" /></div><div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div></section>
       <section v-else-if="view === 'registers'"><div class="card"><div class="section-head"><div><h2>Compressor data map</h2><p class="muted">The full catalog is a reference. Pilot telemetry scope is declared in the collector and shown here from that selection.</p></div></div><div class="toolbar"><input v-model="search" placeholder="Search name, address, metric…" @input="resetRegisterPage"><select v-model="scope" @change="resetRegisterPage"><option value="all">All catalog entries</option><option value="pilot">Pilot tracked points ({{ pilotTrackedCount }})</option></select><select v-model="category" @change="resetRegisterPage"><option value="">All categories</option><option v-for="item in categories" :key="item" :value="item">{{ item }}</option></select><span class="pill">{{ filteredRegisters.length }} definitions</span></div><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Address</th><th>Function</th><th>Unit</th><th>Pilot tracking</th><th>Catalog evidence</th></tr></thead><tbody><tr v-for="item in pagedRegisters" :key="item.key" @click="openRegister(item)"><td><strong>{{ item.key }}</strong></td><td>{{ item.description }}</td><td>{{ item.address }} / {{ item.wire_address }}</td><td>{{ item.function_code }}</td><td>{{ item.unit || '—' }}</td><td>{{ trackingCadence(item) }}</td><td><span class="tag">{{ item.implementation_status || 'provisional' }}</span></td></tr></tbody></table></div><div class="toolbar"><button :disabled="page <= 1" @click="page--">Previous</button><span class="muted">Page {{ page }} of {{ pageCount }}</span><button :disabled="page >= pageCount" @click="page++">Next</button><span class="muted">Opening a row requests an on-demand, read-only preview.</span></div></div></section>
-      <section v-else-if="view === 'diagnostics'"><div class="grid cols"><div class="card"><h2>Collector</h2><div class="kv"><div><small>Connection</small><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div><div><small>Collector</small><strong>{{ snapshot.collector?.running ? 'Running' : 'Stopped' }}</strong></div><div><small>Recording</small><strong>{{ snapshot.collector?.recording_enabled ? 'Enabled' : 'Disabled' }}</strong></div><div><small>Last update</small><strong>{{ snapshot.time || '—' }}</strong></div></div></div><div class="card"><h2>Connection</h2><div class="kv"><div v-for="(value, key) in diagnostics.connection" :key="key"><small>{{ key }}</small><strong>{{ value }}</strong></div></div></div></div><div class="card"><h2>Database and catalog</h2><pre>{{ JSON.stringify({ database: diagnostics.database, catalog: diagnostics.catalog }, null, 2) }}</pre></div></section>
+      <section v-else-if="view === 'diagnostics'"><div class="grid cols"><div class="card"><h2>Collector</h2><div class="kv"><div><small>Connection</small><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div><div><small>Collector</small><strong>{{ snapshot.collector?.running ? 'Running' : 'Stopped' }}</strong></div><div><small>Recording</small><strong>{{ snapshot.collector?.recording_enabled ? 'Enabled' : 'Disabled' }}</strong></div><div><small>Last update</small><strong>{{ snapshot.time ? formatTimestamp(snapshot.time) : '—' }}</strong></div></div></div><div class="card"><h2>Connection</h2><div class="kv"><div v-for="(value, key) in diagnostics.connection" :key="key"><small>{{ key }}</small><strong>{{ value }}</strong></div></div></div></div><div class="card"><h2>Database and catalog</h2><pre>{{ JSON.stringify({ database: diagnostics.database, catalog: diagnostics.catalog }, null, 2) }}</pre></div></section>
       <section v-else-if="view === 'identity'"><div class="grid cols"><div class="card"><h2>In-scope compressor</h2><p class="muted">Configured asset identity used in telemetry batches.</p><div class="kv"><div><small>Name</small><strong>{{ settings.connection.compressor_name || 'Sullair SN5509V' }}</strong></div><div><small>Model</small><strong>{{ settings.connection.compressor_model || 'SN5509V 75 AC' }}</strong></div><div><small>Serial number</small><strong>{{ settings.connection.compressor_serial_number || '202202090013' }}</strong></div><div><small>Register profile</small><strong>STS</strong></div></div></div><div class="card"><h2>STS controller identity registers</h2><p class="muted">The current data map contains no STS controller identity register definitions. Compressor model and serial above come from configured asset metadata.</p><div v-if="identityRegisters.length" class="list"><div v-for="item in identityRegisters" :key="item.key" class="row" @click="openRegister(item)"><span>{{ item.description }} ({{ item.address }})</span><strong>{{ item.key }}</strong></div></div><div v-else class="empty">No STS controller identity registers are cataloged.</div></div></div><div class="card"><h2>Other controller profile definitions</h2><p class="muted">These definitions are in the full catalog and data map; they are not assigned to this compressor's STS pilot profile.</p><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Address</th><th>Type</th><th>Catalog evidence</th></tr></thead><tbody><tr v-for="item in otherProfileIdentityRegisters" :key="item.key" @click="openRegister(item)"><td>{{ item.key }}</td><td>{{ item.description }}</td><td>{{ item.address }}</td><td>{{ item.raw_type || '—' }}</td><td>{{ item.implementation_status }}</td></tr><tr v-if="!otherProfileIdentityRegisters.length"><td colspan="5" class="empty">No other profile identity definitions are cataloged.</td></tr></tbody></table></div></div></section>
       <section v-else-if="view === 'delivery'"><div class="settings-grid"><div class="card status-card"><div class="eyebrow">Remote integration</div><div class="status-value">{{ deliveryState.label }}</div><div class="muted">Remote export is disabled by default and never changes controller values.</div></div><div class="card"><h2>Delivery configuration</h2><p class="muted">Configuration is supplied through the protected service environment so API credentials are never exposed in this dashboard.</p><div class="kv"><div><small>Endpoint</small><strong>{{ delivery.url || 'Not configured' }}</strong></div><div><small>Authentication</small><strong>{{ delivery.auth_mode || 'none' }}</strong></div><div><small>Credentials</small><strong>{{ delivery.credentials_configured ? 'Configured' : 'Not configured' }}</strong></div><div><small>Payload schema</small><strong>{{ delivery.payload_schema || '—' }}</strong></div><div><small>Batch size</small><strong>{{ delivery.batch_size || '—' }}</strong></div><div><small>TLS verification</small><strong>{{ delivery.verify_tls ? 'Enabled' : 'Disabled' }}</strong></div></div></div><div class="card"><h2>Queue health</h2><p class="muted">Completed local polls are queued before delivery so a temporary Wi-Fi or API outage does not discard data.</p><div class="kv"><div><small>Queued total</small><strong>{{ delivery.queue?.total || 0 }}</strong></div><div><small>Pending</small><strong>{{ delivery.queue?.pending || 0 }}</strong></div><div><small>Failed</small><strong>{{ delivery.queue?.failed || 0 }}</strong></div><div><small>Acknowledged</small><strong>{{ delivery.queue?.acknowledged || 0 }}</strong></div><div><small>Last success</small><strong>{{ delivery.last_success_at_utc || 'None' }}</strong></div><div><small>Worker</small><strong>{{ delivery.worker_running ? 'Running' : 'Stopped' }}</strong></div></div><div v-if="delivery.backlog_state === 'growing' || delivery.backlog_state === 'warning'" class="queue-warning" role="status">Backlog warning: {{ (delivery.queue?.pending || 0) + (delivery.queue?.failed || 0) }} waiting; warning threshold is {{ delivery.backlog_warning_threshold }}. Failed events retry with bounded backoff, up to one hour.</div><div v-else-if="delivery.backlog_state === 'recovering'" class="queue-recovery" role="status">Backlog is recovering. The warning clears when the queue reaches {{ delivery.backlog_recovery_threshold }} or fewer events.</div><div v-else class="queue-recovery" role="status">Queue is below the backlog warning threshold of {{ delivery.backlog_warning_threshold }} waiting events.</div><div v-if="delivery.last_error" class="notice">{{ delivery.last_error }}</div></div><div class="card"><h2>Configuration notes</h2><p class="muted">The first version sends versioned JSON batches with optional bearer-token or API-key authentication. Set the endpoint and credentials in the service environment, then restart SullairLink to apply them.</p><p class="muted">The exporter is intentionally disabled until an endpoint is configured and enabled.</p></div></div></section>
       <section v-else-if="view === 'settings'"><div class="settings-grid"><div class="card"><h2>Collection</h2><p class="muted">Runtime collector settings. Changes affect local polling only.</p><div class="form-grid"><label>Live poll interval (seconds)<input v-model.number="settings.collection.fast_interval_seconds" type="number" min="1" max="60"></label><label>Counter poll interval (seconds)<input v-model.number="settings.collection.counter_interval_seconds" type="number" min="10" max="3600"></label><label>Connection timeout (seconds)<input v-model.number="settings.collection.timeout_seconds" type="number" min="0.5" max="10" step="0.5"></label></div><button @click="saveSettings">{{ settingsLoading ? 'Applying…' : 'Apply collection settings' }}</button></div><div class="card"><h2>Recording and history</h2><p class="muted">Recording changes local SQLite storage only; it never writes to the compressor.</p><label class="switch"><span>Save data</span><input type="checkbox" v-model="settings.collection.recording_enabled"></label><div class="form-grid"><label>Retention period (days)<input v-model.number="settings.retention_days" type="number" min="1" max="3650"></label></div><div class="kv"><div><small>Database path</small><strong>{{ settings.database.path || '—' }}</strong></div><div><small>Database size</small><strong>{{ settings.database.size_bytes || 0 }} bytes</strong></div><div><small>Recorded observations</small><strong>{{ settings.database.tables?.register_observations || 0 }}</strong></div></div><button class="danger-action" @click="purgeHistory">Purge older history</button></div><div class="card"><h2>Display preferences</h2><p class="muted">Saved in this browser; they do not change controller values.</p><div class="form-grid"><label>Units<select v-model="displaySettings.unitSystem"><option value="imperial">Imperial</option><option value="metric">Metric</option></select></label><label>Time zone<input v-model="displaySettings.timeZone" type="text"></label><label>Decimal precision<input v-model.number="displaySettings.precision" type="number" min="0" max="4"></label><label>Stale-data threshold (seconds)<input v-model.number="displaySettings.staleSeconds" type="number" min="5" max="300"></label><label>Startup page<select v-model="displaySettings.startupView"><option v-for="item in views" :key="item" :value="item">{{ pageInfo[item][0] }}</option></select></label></div><button @click="saveDisplaySettings">Save display preferences</button></div><div class="card"><h2>Alarm behavior</h2><p class="muted">Alarm presentation preferences are local to this browser.</p><div class="form-grid"><label>Communication-failure delay (seconds)<input v-model.number="alarmSettings.communicationDelaySeconds" type="number" min="0" max="300"></label></div><label class="switch"><span>Show abnormal-condition banner</span><input type="checkbox" v-model="alarmSettings.bannerEnabled"></label><button @click="saveAlarmSettings">Save alarm preferences</button></div><div class="card"><h2>Connection profile</h2><p class="muted">Read-only profile. Use Refresh to test the current connection.</p><div class="kv"><div><small>Host</small><strong>{{ settings.connection.host || '—' }}</strong></div><div><small>Port</small><strong>{{ settings.connection.port || '—' }}</strong></div><div><small>Device ID</small><strong>{{ settings.connection.device_id || '—' }}</strong></div><div><small>Mode</small><strong>{{ settings.connection.mode || '—' }}</strong></div></div><button @click="refresh">Test connection</button></div></div><div v-if="settingsMessage" class="notice">{{ settingsMessage }}</div></section>
+      <section v-else-if="view === 'updates'"><div class="card"><div class="section-head"><div><div class="eyebrow">Pi maintenance</div><h2>Software update</h2></div><span class="pill" :class="updateStatus.state === 'error' ? 'alarm' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'ok' : 'offline'">{{ updateBusy ? 'In progress' : updateStatus.state === 'error' ? 'Needs attention' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'Ready' : 'Available' }}</span></div><p class="muted">Check GitHub’s main branch, install the latest Python package, and restart SullairLink. The built dashboard is included in the update. Live monitoring pauses briefly during restart; controller settings are not changed.</p><p v-if="!updateStatus.supported" class="notice" role="status">{{ updateStatus.reason || 'Updates are not available in this dashboard session.' }}</p><button :disabled="!updateStatus.supported || updateBusy" @click="updateSoftware">{{ updateBusy ? (updateStatus.stage || 'Updating…') : 'Check for and install update' }}</button><p v-if="updateStatus.message" class="notice" role="status" aria-live="polite">{{ updateStatus.message }}</p><pre v-if="updateStatus.detail" class="update-detail">{{ updateStatus.detail }}</pre><p v-if="updateStatus.commit" class="muted">Installed commit: {{ updateStatus.commit }}</p></div></section>
       <OperatorTerminology v-if="view === 'settings'" :labels="operatorLabels" @saved="applyOperatorLabels" />
       <DeliverySettings v-if="view === 'delivery'" :delivery="delivery" @saved="delivery = $event" />
     </main>

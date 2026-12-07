@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import gzip
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,7 @@ from sullairlink.registers.catalog import (
     get_register,
 )
 from sullairlink.storage.database import SullairDatabase
+from sullairlink.web.updater import SoftwareUpdater
 
 def _env_int(name: str, default: int) -> int:
     value = os.environ.get(name)
@@ -52,6 +54,7 @@ DATABASE = SullairDatabase(
     os.environ.get('SULLAIRLINK_DATABASE', 'data/sullairlink.sqlite3')
 )
 DELIVERY = DeliveryWorker(DATABASE)
+SOFTWARE_UPDATER = SoftwareUpdater()
 COLLECTOR = PollingCollector(
     DATABASE,
     config=CollectorConfig(
@@ -359,7 +362,14 @@ class Handler(BaseHTTPRequestHandler):
 
     protocol_version = 'HTTP/1.1'
 
-    def _send_payload(self, payload: bytes, content_type: str, *, cache_control: str = 'no-store') -> None:
+    def _send_payload(
+        self,
+        payload: bytes,
+        content_type: str,
+        *,
+        cache_control: str = 'no-store',
+        status_code: int = 200,
+    ) -> None:
         encoded = payload
         compressed = False
         if (
@@ -369,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
         ):
             encoded = gzip.compress(payload, compresslevel=6, mtime=0)
             compressed = True
-        self.send_response(200)
+        self.send_response(status_code)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(encoded)))
         self.send_header('Cache-Control', cache_control)
@@ -383,7 +393,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             path = parsed.path
-            if path in ('/', '/overview', '/alarms', '/trends', '/registers', '/diagnostics', '/identity', '/settings', '/delivery'):
+            if path in ('/', '/overview', '/alarms', '/trends', '/registers', '/diagnostics', '/identity', '/settings', '/delivery', '/updates'):
                 payload = APP_HTML.encode('utf-8')
                 content_type = 'text/html; charset=utf-8'
             elif path.startswith('/assets/'):
@@ -415,6 +425,13 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/delivery':
                 payload = json.dumps(delivery_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
+            elif path == '/api/update':
+                status = SOFTWARE_UPDATER.snapshot()
+                if status['supported'] and not self._is_loopback_client():
+                    status['supported'] = False
+                    status['reason'] = 'Open the dashboard in Chromium on the Pi to start an update.'
+                payload = json.dumps(status).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
             elif path == '/api/settings':
                 payload = json.dumps(settings_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
@@ -441,9 +458,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             parsed = urlparse(self.path)
+            if parsed.path == '/api/update' and not self._is_local_update_request():
+                self.send_error(403, 'Software updates can only be started from the Pi itself.')
+                return
+            if parsed.path == '/api/update' and self.headers.get_content_type() != 'application/json':
+                self.send_error(415, 'Software update requests must use application/json.')
+                return
             length = int(self.headers.get('Content-Length', '0'))
             body = json.loads(self.rfile.read(length) or b'{}')
-            if parsed.path == '/api/logging':
+            if parsed.path == '/api/update':
+                payload = json.dumps(SOFTWARE_UPDATER.start()).encode('utf-8')
+                self._send_payload(payload, 'application/json; charset=utf-8', status_code=202)
+                return
+            elif parsed.path == '/api/logging':
                 enabled = body.get('enabled')
                 if not isinstance(enabled, bool):
                     self.send_error(400, 'enabled must be boolean')
@@ -489,6 +516,20 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _is_local_update_request(self) -> bool:
+        if not self._is_loopback_client():
+            return False
+        origin = self.headers.get('Origin')
+        if not origin:
+            return True
+        return urlparse(origin).hostname in {'127.0.0.1', 'localhost', '::1'}
+
+    def _is_loopback_client(self) -> bool:
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            return False
+
 
 def run() -> None:
     """Start the local dashboard and background collector."""
@@ -499,13 +540,19 @@ def run() -> None:
     COLLECTOR.start()
     DELIVERY.load_persisted()
     DELIVERY.start()
+    server = ThreadingHTTPServer((WEB_HOST, WEB_PORT), Handler)
+    SOFTWARE_UPDATER.set_restart_callback(server.shutdown)
     try:
-        ThreadingHTTPServer((WEB_HOST, WEB_PORT), Handler).serve_forever()
+        server.serve_forever()
     except KeyboardInterrupt:
         print('\nStopped.')
     finally:
+        server.server_close()
         DELIVERY.stop()
         COLLECTOR.stop()
+    if SOFTWARE_UPDATER.restart_requested:
+        print('Update complete; restarting SullairLink through systemd.', flush=True)
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

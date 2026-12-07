@@ -16,6 +16,22 @@ starts the dashboard with the project virtual environment and opens the local
 dashboard in your default browser. Close the SullairLink console window to
 stop the server.
 
+## Update the Raspberry Pi
+
+On a Pi installation running as the `sullairlink.service` systemd service,
+open the dashboard locally on the Pi and select **Software update**. The updater
+checks `origin/main`, installs the Python package, and restarts the service.
+The compiled dashboard assets are tracked in this repository, so the Pi does
+not need to rebuild the Vue frontend for each update. The updater is limited to
+loopback requests, requires a clean `main` checkout, and refuses to overwrite
+local changes or local-only commits. A software update briefly pauses polling;
+it never sends Modbus write commands.
+
+Frontend changes must include a freshly built and committed
+`src/sullairlink/web/dist/` directory before an update is available on the Pi.
+The first installation of the Software update feature must still be deployed
+manually; the dashboard button handles later updates.
+
 The dashboard frontend is built with Vue 3, TypeScript, and Vite. The generated
 frontend is included under `src/sullairlink/web/dist/`, so the Python server can
 run without Node after checkout. Rebuild it after frontend changes with:
