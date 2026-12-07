@@ -306,7 +306,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="shell">
-    <aside class="side"><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div><nav><a v-for="item in views" :key="item" :class="{ active: view === item }" :href="`#${item}`">{{ pageInfo[item][0] }}</a></nav><div class="side-foot"><span class="dot" :class="{ ok: connected }"></span>{{ connected ? 'Connected' : 'Offline' }}<br><span>{{ formatTimestamp(snapshot.time || '') || 'No data yet' }}</span></div></aside>
+    <aside class="side"><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div><nav><a v-for="item in views" :key="item" :class="{ active: view === item }" :href="`#${item}`">{{ pageInfo[item][0] }}</a></nav><div class="side-foot"><small>Last sample</small><br><span>{{ formatTimestamp(snapshot.time || '') || 'No data yet' }}</span></div></aside>
     <main class="main"><header class="top"><div><div class="eyebrow">Sullair compressor</div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="top-actions"><span class="pill" :class="connected ? 'ok' : 'offline'">{{ connected ? 'Connected' : 'Communication offline' }}</span><button @click="refresh">{{ loading ? 'Refreshing…' : 'Refresh' }}</button></div></header>
       <div v-if="dataError" class="notice">{{ dataError }}</div>
       <div v-if="alarmItems.length" class="alarm-banner" role="status"><div><strong>{{ alarmItems.length }} abnormal condition{{ alarmItems.length === 1 ? '' : 's' }}</strong><span>{{ alarmItems[0].title }} · {{ alarmItems[0].detail }}</span></div><button class="alarm-link" @click="setView('alarms')">Open alarm summary</button></div>
@@ -319,12 +319,10 @@ onBeforeUnmount(() => {
               <h2>{{ settings.connection.compressor_model || 'SN5509V 75 AC' }}</h2>
               <div class="muted">Serial {{ settings.connection.compressor_serial_number || '202202090013' }} | STS profile</div>
             </div>
-            <span class="pill" :class="connected ? 'ok' : 'offline'">{{ connected ? 'Connected' : 'Communication offline' }}</span>
           </div>
           <div class="muted">Last sample: {{ snapshot.time ? formatTimestamp(snapshot.time) : 'Waiting for first poll' }}</div>
         </div>
         <div class="context-strip">
-          <div><span class="context-label">Controller communication</span><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div>
           <div v-for="item in contextPoints" :key="item.key"><span class="context-label">{{ item.pilot_display_label || item.description || item.key }}</span><strong :class="{ 'alarm-text': item.pilot_dashboard_key === 'fault' && faultActive }">{{ contextValue(item) }}</strong></div>
         </div>
         <h2>Tracked process and status points</h2>
