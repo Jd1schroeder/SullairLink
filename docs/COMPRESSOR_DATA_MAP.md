@@ -95,15 +95,17 @@ Tables reflect the current code catalog. Scale/decoder are application metadata;
 
 ### `configuration_and_control`
 
+The Sullair specification lists the clock tags at documented addresses 52516-52522. On the installed compressor, live read-only checks confirmed seconds at wire address 52515, minutes at 52516, day-of-month at 52518, and month at 52519. The clock block therefore uses a wire offset of two from the documented tag address on this unit, rather than the usual one-address offset. Milliseconds, hour, and year positions follow the adjacent sequence but have not yet been checked live.
+
 | Key / tag | Register | Wire | Width | FC | Meaning | Metric - unit - scale | Decoder - status | Notes |
 |---|---:|---:|---:|---:|---|---|---|---|
-| `clock_millisecond` / `CLOCK_MSEC` | 52516 | 52515 | 1 | 3 | Real-time clock milliseconds | clock_millisecond - ms - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
-| `clock_second` / `CLOCK_SEC` | 52517 | 52516 | 1 | 3 | Real-time clock second | clock_second - s - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
-| `clock_minute` / `CLOCK_MIN` | 52518 | 52517 | 1 | 3 | Real-time clock minute | clock_minute - min - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
-| `clock_hour` / `CLOCK_HOUR` | 52519 | 52518 | 1 | 3 | Real-time clock hour | clock_hour - h - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
-| `clock_day` / `CLOCK_MDAY` | 52520 | 52519 | 1 | 3 | Real-time clock day of month | clock_day - - - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
-| `clock_month` / `CLOCK_MONTH` | 52521 | 52520 | 1 | 3 | Real-time clock month | clock_month - - - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
-| `clock_year` / `CLOCK_YEAR` | 52522 | 52521 | 1 | 3 | Real-time clock year | clock_year - - - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
+| `clock_millisecond` / `CLOCK_MSEC` | 52516 | 52514 | 1 | 3 | Real-time clock milliseconds | clock_millisecond - ms - x1 | `raw` - `catalog_only` | Wire position inferred from adjacent fields; not live-verified. Read only in the application. |
+| `clock_second` / `CLOCK_SEC` | 52517 | 52515 | 1 | 3 | Real-time clock second | clock_second - s - x1 | `raw` - `catalog_only` | Live-verified on the connected compressor; value cycles 0-59. Read only in the application. |
+| `clock_minute` / `CLOCK_MIN` | 52518 | 52516 | 1 | 3 | Real-time clock minute | clock_minute - min - x1 | `raw` - `catalog_only` | Live-verified on the connected compressor. Read only in the application. |
+| `clock_hour` / `CLOCK_HOUR` | 52519 | 52517 | 1 | 3 | Real-time clock hour | clock_hour - h - x1 | `raw` - `catalog_only` | Wire position inferred between live-verified fields; not yet live-verified. Read only in the application. |
+| `clock_day` / `CLOCK_MDAY` | 52520 | 52518 | 1 | 3 | Real-time clock day of month | clock_day - - - x1 | `raw` - `catalog_only` | Live-verified on the connected compressor. Read only in the application. |
+| `clock_month` / `CLOCK_MONTH` | 52521 | 52519 | 1 | 3 | Real-time clock month | clock_month - - - x1 | `raw` - `catalog_only` | Live-verified on the connected compressor. Read only in the application. |
+| `clock_year` / `CLOCK_YEAR` | 52522 | 52520 | 1 | 3 | Real-time clock year | clock_year - - - x1 | `raw` - `catalog_only` | Wire position inferred after live-verified month; not yet live-verified. Read only in the application. |
 | `unload_pressure_setpoint` / `UNLOAD` | 51015 | 51014 | 1 | 3 | Unload pressure | unload_pressure_setpoint - PSIG - x0.0625 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
 | `load_pressure_setpoint` / `LOAD` | 51016 | 51015 | 1 | 3 | Load pressure | load_pressure_setpoint - PSIG - x0.0625 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
 | `vfd_setpoint_pressure` / `SETPOINT` | 51017 | 51016 | 1 | 3 | VFD setpoint pressure | vfd_setpoint_pressure - PSIG - x0.0625 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |

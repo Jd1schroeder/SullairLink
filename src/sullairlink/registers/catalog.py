@@ -88,12 +88,13 @@ class RegisterDefinition:
     implementation_status: str = "catalog_only"
     documented_write_capable: bool = False
     notes: str = ""
+    wire_address_override: int | None = None
 
     @property
     def wire_address(self) -> int:
         """Return the zero-based address used in the Modbus request."""
 
-        return self.address - 1
+        return self.wire_address_override if self.wire_address_override is not None else self.address - 1
 
     @property
     def address_end(self) -> int:
@@ -191,6 +192,7 @@ class RegisterDefinition:
             "documented_address": self.address,
             "documented_address_end": self.address_end,
             "wire_address": self.wire_address,
+            "wire_address_override": self.wire_address_override,
             "width": self.width,
             "function_code": self.function_code,
             "access": self.access,
@@ -292,6 +294,7 @@ def _holding(
     default: int | float | None = None,
     maximum: int | float | None = None,
     notes: str = "",
+    wire_address_override: int | None = None,
 ) -> RegisterDefinition:
     return RegisterDefinition(
         key=key,
@@ -312,6 +315,7 @@ def _holding(
         maximum=maximum,
         documented_write_capable=True,
         notes=notes,
+        wire_address_override=wire_address_override,
     )
 
 
@@ -800,6 +804,19 @@ for scope, base in [("recent", 50067), ("lifetime", 50138)]:
 # 8.2 User read/write registers.  They are cataloged for documentation and
 # read planning only.  Application policy remains read-only; no write helper
 # exists in this module.
+# The connected pilot's clock block is shifted one wire address earlier than
+# the manual-based one-based-to-zero-based conversion. Seconds, minutes, day,
+# and month were checked on the compressor; the adjacent millisecond, hour,
+# and year positions are inferred and should be confirmed before relying on them.
+_CLOCK_WIRE_NOTES = {
+    "clock_millisecond": "Wire position is inferred from the adjacent clock fields and has not been checked on this compressor.",
+    "clock_second": "Field-checked on the connected compressor: this wire address returns seconds and cycles 0-59.",
+    "clock_minute": "Field-checked on the connected compressor: this wire address returns minutes.",
+    "clock_hour": "Wire position is inferred between the field-checked minute and day registers; confirm before relying on it.",
+    "clock_day": "Field-checked on the connected compressor: this wire address returns day of month.",
+    "clock_month": "Field-checked on the connected compressor: this wire address returns month.",
+    "clock_year": "Wire position is inferred after the field-checked month register; confirm before relying on it.",
+}
 for key, tag, address, description, metric, unit, scale, minimum, default, maximum, decoder in [
     ("clock_millisecond", "CLOCK_MSEC", 52516, "Real-time clock milliseconds", "clock_millisecond", "ms", 1.0, 0, 0, 999, None),
     ("clock_second", "CLOCK_SEC", 52517, "Real-time clock second", "clock_second", "s", 1.0, 0, 0, 59, None),
@@ -840,7 +857,13 @@ for key, tag, address, description, metric, unit, scale, minimum, default, maxim
             minimum=minimum,
             default=default,
             maximum=maximum,
-            notes="Documented as read/write; this catalog and application policy permit reads only.",
+            notes=(
+                "Documented as read/write; this catalog and application policy permit reads only. "
+                + _CLOCK_WIRE_NOTES[key]
+                if key in _CLOCK_WIRE_NOTES
+                else "Documented as read/write; this catalog and application policy permit reads only."
+            ),
+            wire_address_override=address - 2 if key in _CLOCK_WIRE_NOTES else None,
         )
     )
 

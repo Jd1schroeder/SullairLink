@@ -11,6 +11,8 @@ export type RegisterDefinition = {
   key: string
   tag?: string
   description?: string
+  documented_address?: number | string
+  documented_address_end?: number | string
   address?: number | string
   wire_address?: number | string
   width?: number
