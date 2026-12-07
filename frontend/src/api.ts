@@ -57,14 +57,23 @@ export type DeliveryStatus = {
   queue?: { total?: number; pending?: number; failed?: number; sent?: number; acknowledged?: number }
 }
 
+export type SoftwareCommitVersion = {
+  commit: string
+  title: string
+  date: string
+}
+
 export type SoftwareUpdateStatus = {
   supported?: boolean
-  state?: 'idle' | 'checking' | 'updating' | 'up_to_date' | 'restarting' | 'complete' | 'error'
+  state?: 'idle' | 'checking' | 'available' | 'updating' | 'up_to_date' | 'restarting' | 'complete' | 'error'
   stage?: string
   message?: string
   detail?: string
   commit?: string
   reason?: string
+  installed_version?: SoftwareCommitVersion | null
+  available_version?: SoftwareCommitVersion | null
+  working_tree_dirty?: boolean
 }
 
 export async function api<T>(url: string, options?: RequestInit): Promise<T> {

@@ -467,7 +467,11 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get('Content-Length', '0'))
             body = json.loads(self.rfile.read(length) or b'{}')
             if parsed.path == '/api/update':
-                payload = json.dumps(SOFTWARE_UPDATER.start()).encode('utf-8')
+                action = body.get('action', 'check')
+                if action not in {'check', 'install'}:
+                    self.send_error(400, "action must be 'check' or 'install'")
+                    return
+                payload = json.dumps(SOFTWARE_UPDATER.start(action)).encode('utf-8')
                 self._send_payload(payload, 'application/json; charset=utf-8', status_code=202)
                 return
             elif parsed.path == '/api/logging':

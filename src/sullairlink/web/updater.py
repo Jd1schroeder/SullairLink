@@ -8,14 +8,15 @@ from pathlib import Path
 import subprocess
 import sys
 from threading import Lock, Thread
-from typing import Callable
+from typing import Any, Callable
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+_UNSET = object()
 
 
 class SoftwareUpdater:
-    """Fast-forward the public main branch, install it, then restart via systemd."""
+    """Inspect versions and fast-forward the public main branch on request."""
 
     def __init__(self, repository_root: Path = REPOSITORY_ROOT):
         self.root = repository_root
@@ -27,6 +28,8 @@ class SoftwareUpdater:
         self._installed_path = self.root / "data" / "sullairlink-installed-commit"
         self._status = self._load_status()
         self._restart_policy = self._read_restart_policy()
+        self._installed_version = self._commit_info("HEAD")
+        self._working_tree_dirty = self._is_working_tree_dirty()
 
         if self._status["state"] == "restarting":
             self._set_status(
@@ -41,6 +44,31 @@ class SoftwareUpdater:
 
     def set_restart_callback(self, callback: Callable[[], None]) -> None:
         self._restart_callback = callback
+
+    def _git(self, args: list[str], *, timeout: int = 15) -> subprocess.CompletedProcess[str] | None:
+        try:
+            return subprocess.run(
+                ["git", *args], cwd=self.root, capture_output=True,
+                text=True, timeout=timeout, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def _commit_info(self, revision: str) -> dict[str, str] | None:
+        result = self._git(
+            ["show", "-s", "--format=%H%x00%s%x00%cI", revision]
+        )
+        if result is None or result.returncode != 0:
+            return None
+        parts = result.stdout.rstrip("\r\n").split("\x00", 2)
+        if len(parts) != 3:
+            return None
+        commit, title, committed_at = parts
+        return {"commit": commit[:7], "title": title, "date": committed_at}
+
+    def _is_working_tree_dirty(self) -> bool:
+        result = self._git(["status", "--porcelain"])
+        return bool(result and result.returncode == 0 and result.stdout.strip())
 
     def _read_restart_policy(self) -> str:
         if not sys.platform.startswith("linux") or not os.environ.get("INVOCATION_ID"):
@@ -72,20 +100,25 @@ class SoftwareUpdater:
             return "The Git checkout could not be found."
         return ""
 
-    def _load_status(self) -> dict[str, str]:
+    def _load_status(self) -> dict[str, Any]:
         try:
             status = json.loads(self._status_path.read_text(encoding="utf-8"))
             if isinstance(status, dict) and isinstance(status.get("state"), str):
+                available = status.get("available_version")
                 return {
                     "state": status.get("state", "idle"),
                     "stage": status.get("stage", ""),
                     "message": status.get("message", ""),
                     "detail": status.get("detail", ""),
                     "commit": status.get("commit", ""),
+                    "available_version": available if isinstance(available, dict) else None,
                 }
         except (OSError, json.JSONDecodeError):
             pass
-        return {"state": "idle", "stage": "", "message": "", "detail": "", "commit": ""}
+        return {
+            "state": "idle", "stage": "", "message": "", "detail": "",
+            "commit": "", "available_version": None,
+        }
 
     def _set_status(
         self,
@@ -95,14 +128,18 @@ class SoftwareUpdater:
         stage: str = "",
         detail: str = "",
         commit: str = "",
+        available_version: dict[str, str] | None | object = _UNSET,
     ) -> None:
         status = {
+            **self._status,
             "state": state,
             "stage": stage,
             "message": message,
             "detail": detail[-2000:],
             "commit": commit,
         }
+        if available_version is not _UNSET:
+            status["available_version"] = available_version
         with self._lock:
             self._status = status
             self._status_path.parent.mkdir(parents=True, exist_ok=True)
@@ -114,41 +151,59 @@ class SoftwareUpdater:
         with self._lock:
             return {
                 **self._status,
+                "installed_version": self._installed_version,
+                "working_tree_dirty": self._working_tree_dirty,
                 "supported": self.supported,
                 "reason": self.unavailable_reason,
             }
 
-    def start(self) -> dict[str, object]:
+    def start(self, action: str = "check") -> dict[str, object]:
         if not self.supported:
             raise ValueError(self.unavailable_reason)
+        if action not in {"check", "install"}:
+            raise ValueError("Action must be 'check' or 'install'.")
         with self._lock:
             if self._thread and self._thread.is_alive():
                 return {
                     **self._status,
+                    "installed_version": self._installed_version,
+                    "working_tree_dirty": self._working_tree_dirty,
                     "supported": self.supported,
                     "reason": self.unavailable_reason,
                 }
+            state = "checking" if action == "check" else "updating"
+            message = "Checking GitHub for updates…" if action == "check" else "Preparing installation…"
             self._status = {
-                "state": "checking",
-                "stage": "GitHub",
-                "message": "Checking GitHub for updates…",
+                **self._status,
+                "state": state,
+                "stage": "GitHub" if action == "check" else "Checking local files…",
+                "message": message,
                 "detail": "",
                 "commit": "",
+                "available_version": None if action == "check" else self._status.get("available_version"),
             }
             self._status_path.parent.mkdir(parents=True, exist_ok=True)
             temporary_path = self._status_path.with_suffix(".tmp")
             temporary_path.write_text(json.dumps(self._status), encoding="utf-8")
             temporary_path.replace(self._status_path)
-            self._thread = Thread(target=self._run_update, name="sullairlink-update", daemon=True)
+            self._thread = Thread(
+                target=self._run_action,
+                args=(action,),
+                name="sullairlink-update",
+                daemon=True,
+            )
             self._thread.start()
             return {
                 **self._status,
+                "installed_version": self._installed_version,
+                "working_tree_dirty": self._working_tree_dirty,
                 "supported": self.supported,
                 "reason": self.unavailable_reason,
             }
 
-    def _command(self, args: list[str], *, stage: str, timeout: int) -> str:
-        self._set_status("updating", stage, stage=stage)
+    def _command(self, args: list[str], *, stage: str, timeout: int, action: str) -> str:
+        state = "checking" if action == "check" else "updating"
+        self._set_status(state, stage, stage=stage)
         try:
             result = subprocess.run(
                 args,
@@ -167,17 +222,19 @@ class SoftwareUpdater:
             raise RuntimeError(f"{stage} failed (exit {result.returncode}).\n{detail}")
         return result.stdout.strip()
 
-    def _run_update(self) -> None:
+    def _run_action(self, action: str) -> None:
         try:
             if not (self.root / "pyproject.toml").is_file():
                 raise RuntimeError("The SullairLink project folder could not be found.")
             branch = self._command(
-                ["git", "branch", "--show-current"], stage="Checking project branch…", timeout=15
+                ["git", "branch", "--show-current"], stage="Checking project branch…",
+                timeout=15, action=action,
             )
             if branch != "main":
                 raise RuntimeError(f"Expected the main branch, but this folder is on '{branch}'.")
             dirty = self._command(
-                ["git", "status", "--porcelain"], stage="Checking local files…", timeout=15
+                ["git", "status", "--porcelain"], stage="Checking local files…",
+                timeout=15, action=action,
             )
             if dirty:
                 raise RuntimeError(
@@ -185,21 +242,13 @@ class SoftwareUpdater:
                     "Ask for help before updating."
                 )
 
-            current_commit = self._command(
-                ["git", "rev-parse", "HEAD"], stage="Checking current version…", timeout=15
-            )
             self._command(
                 ["git", "fetch", "--quiet", "origin", "main"],
-                stage="Checking GitHub for updates…",
-                timeout=180,
-            )
-            remote_commit = self._command(
-                ["git", "rev-parse", "origin/main"], stage="Reading GitHub version…", timeout=15
+                stage="Checking GitHub for updates…", timeout=180, action=action,
             )
             counts = self._command(
                 ["git", "rev-list", "--left-right", "--count", "HEAD...origin/main"],
-                stage="Comparing versions…",
-                timeout=15,
+                stage="Comparing versions…", timeout=15, action=action,
             )
             ahead, behind = (int(value) for value in counts.split())
             if ahead:
@@ -207,44 +256,57 @@ class SoftwareUpdater:
                     "This Pi has local commits that are not on GitHub. Automatic update stopped "
                     "to avoid replacing them."
                 )
-            if behind:
-                self._command(
-                    ["git", "merge", "--ff-only", "origin/main"],
-                    stage="Downloading the latest SullairLink…",
-                    timeout=120,
-                )
-            current_commit = remote_commit
+            available_version = self._commit_info("origin/main")
+            if not available_version:
+                raise RuntimeError("Could not read the latest GitHub commit details.")
 
-            installed_commit = ""
-            try:
-                installed_commit = self._installed_path.read_text(encoding="utf-8").strip()
-            except OSError:
-                pass
-            if not behind and installed_commit == current_commit:
+            if action == "check":
+                if behind:
+                    self._set_status(
+                        "available",
+                        "An update is available. Review the version below, then install it when ready.",
+                        available_version=available_version,
+                    )
+                else:
+                    self._set_status(
+                        "up_to_date",
+                        "SullairLink is already up to date.",
+                        commit=available_version["commit"],
+                        available_version=available_version,
+                    )
+                return
+
+            if not behind:
                 self._set_status(
                     "up_to_date",
                     "SullairLink is already up to date.",
-                    commit=current_commit[:12],
+                    commit=available_version["commit"],
+                    available_version=available_version,
                 )
                 return
 
             self._command(
+                ["git", "merge", "--ff-only", "origin/main"],
+                stage="Downloading the latest SullairLink…", timeout=120, action=action,
+            )
+            self._installed_version = self._commit_info("HEAD")
+            self._command(
                 [sys.executable, "-m", "pip", "install", "."],
-                stage="Installing the Python update…",
-                timeout=600,
+                stage="Installing the Python update…", timeout=600, action=action,
             )
             if not (self.root / "src" / "sullairlink" / "web" / "dist" / "index.html").is_file():
                 raise RuntimeError("The downloaded version is missing its built dashboard files.")
 
             self._installed_path.parent.mkdir(parents=True, exist_ok=True)
             marker_temp = self._installed_path.with_suffix(".tmp")
-            marker_temp.write_text(current_commit, encoding="utf-8")
+            marker_temp.write_text(available_version["commit"], encoding="utf-8")
             marker_temp.replace(self._installed_path)
             self._set_status(
                 "restarting",
                 "Update installed. Restarting the dashboard now…",
                 stage="Restarting SullairLink…",
-                commit=current_commit[:12],
+                commit=available_version["commit"],
+                available_version=available_version,
             )
             self.restart_requested = True
             if self._restart_callback:
@@ -256,4 +318,3 @@ class SoftwareUpdater:
                 stage="Update stopped",
                 detail=str(error),
             )
-

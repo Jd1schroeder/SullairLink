@@ -19,8 +19,9 @@ stop the server.
 ## Update the Raspberry Pi
 
 On a Pi installation running as the `sullairlink.service` systemd service,
-open the dashboard locally on the Pi and select **Software update**. The updater
-checks `origin/main`, installs the Python package, and restarts the service.
+open the dashboard locally on the Pi and select **Software update**. Review the
+installed commit, then choose **Check for updates** to see the latest GitHub
+commit. Choose **Install this update** to install it and restart the service.
 The compiled dashboard assets are tracked in this repository, so the Pi does
 not need to rebuild the Vue frontend for each update. The updater is limited to
 loopback requests, requires a clean `main` checkout, and refuses to overwrite
