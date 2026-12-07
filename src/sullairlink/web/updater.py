@@ -182,12 +182,14 @@ class SoftwareUpdater:
                     "commit": status.get("commit", ""),
                     "available_version": available if isinstance(available, dict) else None,
                     "last_checked_at": status.get("last_checked_at"),
+                    "auto_install_enabled": status.get("auto_install_enabled") is True,
                 }
         except (OSError, json.JSONDecodeError):
             pass
         return {
             "state": "idle", "stage": "", "message": "", "detail": "",
             "commit": "", "available_version": None, "last_checked_at": None,
+            "auto_install_enabled": False,
         }
 
     def _set_status(
@@ -201,24 +203,38 @@ class SoftwareUpdater:
         available_version: dict[str, str] | None | object = _UNSET,
         last_checked_at: str | None | object = _UNSET,
     ) -> None:
-        status: dict[str, Any] = {
-            **self._status,
-            "state": state,
-            "stage": stage,
-            "message": message,
-            "detail": detail[-2000:],
-            "commit": commit,
-        }
-        if available_version is not _UNSET:
-            status["available_version"] = available_version
-        if last_checked_at is not _UNSET:
-            status["last_checked_at"] = last_checked_at
         with self._lock:
+            status: dict[str, Any] = {
+                **self._status,
+                "state": state,
+                "stage": stage,
+                "message": message,
+                "detail": detail[-2000:],
+                "commit": commit,
+            }
+            if available_version is not _UNSET:
+                status["available_version"] = available_version
+            if last_checked_at is not _UNSET:
+                status["last_checked_at"] = last_checked_at
             self._status = status
             self._status_path.parent.mkdir(parents=True, exist_ok=True)
             temporary_path = self._status_path.with_suffix(".tmp")
             temporary_path.write_text(json.dumps(status), encoding="utf-8")
             temporary_path.replace(self._status_path)
+
+    def set_auto_install(self, enabled: bool) -> dict[str, object]:
+        if not isinstance(enabled, bool):
+            raise ValueError("auto_install_enabled must be boolean")
+        if not self.supported:
+            raise ValueError(self.unavailable_reason)
+        with self._lock:
+            status: dict[str, Any] = {**self._status, "auto_install_enabled": enabled}
+            self._status = status
+            self._status_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path = self._status_path.with_suffix(".tmp")
+            temporary_path.write_text(json.dumps(status), encoding="utf-8")
+            temporary_path.replace(self._status_path)
+        return self.snapshot()
 
     def snapshot(self) -> dict[str, object]:
         with self._lock:
@@ -351,6 +367,8 @@ class SoftwareUpdater:
                         available_version=available_version,
                         last_checked_at=last_checked_at,
                     )
+                    if self._status.get("auto_install_enabled") is True:
+                        self._run_action("install")
                 else:
                     self._set_status(
                         "up_to_date",

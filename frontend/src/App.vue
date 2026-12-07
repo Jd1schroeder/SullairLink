@@ -14,6 +14,8 @@ const catalog = ref<Catalog>({ registers: [] })
 const diagnostics = ref<Record<string, any>>({})
 const delivery = ref<DeliveryStatus>({})
 const updateStatus = ref<SoftwareUpdateStatus>({ state: 'idle' })
+const autoInstallSaving = ref(false)
+const updatePreferenceMessage = ref('')
 const history = ref<Observation[]>([])
 const historyCounts = ref<Record<string, number>>({})
 const historyError = ref('')
@@ -248,6 +250,28 @@ function installSoftwareUpdate() {
   if (!window.confirm('Install this version and restart SullairLink? Live monitoring will pause briefly. This update does not write to the compressor.')) return
   return requestSoftwareUpdate('install')
 }
+async function handleAutoInstallChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const enabled = input.checked
+  if (enabled && !window.confirm('Enable automatic installation? When a check finds an update, SullairLink will install it and restart. Live monitoring will pause briefly. No commands will be sent to the compressor.')) {
+    input.checked = !!updateStatus.value.auto_install_enabled
+    return
+  }
+  autoInstallSaving.value = true
+  updatePreferenceMessage.value = ''
+  try {
+    updateStatus.value = await api<SoftwareUpdateStatus>('/api/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auto_install_enabled: enabled }),
+    })
+    updatePreferenceMessage.value = enabled ? 'Automatic installation is enabled.' : 'Automatic installation is disabled.'
+  } catch (error) {
+    updatePreferenceMessage.value = `Could not save automatic installation preference: ${String(error)}`
+  } finally {
+    autoInstallSaving.value = false
+  }
+}
 function formatCommitDate(value?: string) {
   if (!value) return 'Date unavailable'
   return formatTimestamp(value)
@@ -399,7 +423,7 @@ onBeforeUnmount(() => {
             <span class="pill" :class="updateStatus.state === 'error' ? 'alarm' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'ok' : 'offline'">{{ updateBusy ? 'In progress' : updateStatus.state === 'error' ? 'Needs attention' : updateStatus.state === 'available' ? 'Update available' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'Up to date' : 'Not checked' }}</span>
           </div>
           <p class="muted">Check GitHub’s main branch to compare versions. Installing an update restarts SullairLink and briefly pauses monitoring; it does not write to the compressor.</p>
-          <p v-if="updateStatus.supported" class="muted">The Pi checks for updates automatically every hour. Updates are never installed automatically.</p>
+          <p v-if="updateStatus.supported" class="muted">The Pi checks for updates automatically every hour. Installation is manual unless you enable automatic installation below.</p>
           <p v-if="updateStatus.last_checked_at" class="muted">Last successful check: {{ formatCommitDate(updateStatus.last_checked_at) }}</p>
           <div class="version-grid">
             <div class="version-panel">
@@ -417,6 +441,12 @@ onBeforeUnmount(() => {
               <small>Committed {{ formatCommitDate(updateStatus.available_version.date) }}</small>
             </div>
           </div>
+          <label v-if="updateStatus.supported" class="switch">
+            <span>Automatically install updates found by a check</span>
+            <input type="checkbox" :checked="!!updateStatus.auto_install_enabled" :disabled="autoInstallSaving" @change="handleAutoInstallChange">
+          </label>
+          <p v-if="updateStatus.supported" class="muted">Automatic installation downloads the update, installs it, and restarts SullairLink. Live monitoring pauses briefly during the restart.</p>
+          <p v-if="updatePreferenceMessage" class="notice" role="status">{{ updatePreferenceMessage }}</p>
           <p v-if="!updateStatus.supported" class="notice" role="status">{{ updateStatus.reason || 'Updates are not available in this dashboard session.' }}</p>
           <button :disabled="!updateStatus.supported || updateBusy" @click="updateStatus.state === 'available' ? installSoftwareUpdate() : checkForUpdates()">{{ updateBusy ? (updateStatus.stage || 'Working…') : updateStatus.state === 'available' ? 'Install this update' : 'Check for updates' }}</button>
           <p v-if="updateStatus.message" class="notice" role="status" aria-live="polite">{{ updateStatus.message }}</p>
