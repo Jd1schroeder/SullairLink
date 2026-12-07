@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from threading import Lock, Thread
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
@@ -107,11 +107,12 @@ class SoftwareUpdater:
             return None
 
         try:
-            record = json.loads(raw)
+            parsed: object = json.loads(raw)
         except json.JSONDecodeError:
-            record = None
+            parsed = None
 
-        if isinstance(record, dict):
+        if isinstance(parsed, dict):
+            record = cast(dict[str, Any], parsed)
             if record.get("commit") != self._installed_version["commit"]:
                 return None
             installed_at = record.get("installed_at")
@@ -166,8 +167,12 @@ class SoftwareUpdater:
 
     def _load_status(self) -> dict[str, Any]:
         try:
-            status = json.loads(self._status_path.read_text(encoding="utf-8"))
-            if isinstance(status, dict) and isinstance(status.get("state"), str):
+            parsed: object = json.loads(self._status_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                status = cast(dict[str, Any], parsed)
+            else:
+                status = None
+            if status is not None and isinstance(status.get("state"), str):
                 available = status.get("available_version")
                 return {
                     "state": status.get("state", "idle"),
