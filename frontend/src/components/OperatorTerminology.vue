@@ -33,14 +33,14 @@ async function save() {
 
 <template>
 <section class="card terminology-card">
-  <h2>Operator terminology</h2>
+  <h2>Labels</h2>
   <p class="muted">These labels are stored in SQLite and apply to this SullairLink installation.</p>
   <div class="form-grid">
     <label v-for="item in items" :key="item[0]">{{ item[1] }}
       <input v-model="labels[item[0]]" type="text">
     </label>
   </div>
-  <button @click="save" :disabled="saving">{{ saving ? 'Saving…' : 'Save operator terminology' }}</button>
+  <button @click="save" :disabled="saving">{{ saving ? 'Saving…' : 'Save labels' }}</button>
   <span v-if="message" class="muted">{{ message }}</span>
 </section>
 </template>

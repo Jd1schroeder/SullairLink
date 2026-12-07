@@ -81,10 +81,10 @@ async function save() {
       ? 'Bearer token'
       : result.auth_mode === 'api_key' ? 'API key' : null
     message.value = !credentialName
-      ? 'Delivery settings saved on this device.'
+      ? 'Export settings saved on this device.'
       : result.credentials_configured
-        ? `Delivery settings saved. ${credentialName} stored on this device; its value is hidden.`
-        : `Delivery settings saved, but the ${credentialName.toLowerCase()} is not configured.`
+        ? `Export settings saved. ${credentialName} stored on this device; its value is hidden.`
+        : `Export settings saved, but the ${credentialName.toLowerCase()} is not configured.`
     emit('saved', result)
   } catch (error) {
     message.value = String(error)
@@ -97,7 +97,7 @@ async function save() {
 <template>
   <div class="card delivery-editor">
     <div class="eyebrow">Local configuration</div>
-    <h2>Configure remote delivery</h2>
+    <h2>Configure data export</h2>
     <p class="muted">Enter the receiving API settings here. Non-secret settings and credentials are stored locally. Credential values are never returned to the browser.</p>
     <form @submit.prevent="save" @input="dirty = true">
       <div class="delivery-option"><label class="switch"><span><strong>Enable remote export</strong><small>Queue completed telemetry locally and send it to the configured API.</small></span><input v-model="form.enabled" type="checkbox"></label></div>
@@ -114,7 +114,7 @@ async function save() {
       </div>
       <p v-if="credentialStatus" class="credential-status" role="status" aria-live="polite">{{ credentialStatus }}</p>
       <div class="delivery-option"><label class="switch"><span><strong>Verify TLS certificates</strong><small>Validate the receiving server certificate when the endpoint uses HTTPS. Keep this enabled unless you have a specific trusted-network exception.</small></span><input v-model="form.verify_tls" type="checkbox"></label></div>
-      <button type="submit" :disabled="saving">{{ saving ? 'Saving…' : 'Save delivery settings' }}</button>
+      <button type="submit" :disabled="saving">{{ saving ? 'Saving…' : 'Save export settings' }}</button>
       <div v-if="message" class="notice">{{ message }}</div>
       <p class="muted">The dashboard is currently served over HTTP. Only enter credentials while connected to a trusted network.</p>
     </form>

@@ -7,22 +7,22 @@ import RegisterExplorer from './components/RegisterExplorer.vue'
 
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
-type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'diagnostics' | 'identity' | 'settings' | 'updates'
-type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'terminology' | 'delivery'
-const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'diagnostics', 'identity', 'settings', 'updates']
+type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'settings'
+type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'terminology' | 'delivery' | 'updates'
+const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'settings']
 const settingsSections: { key: SettingsSection; label: string }[] = [
   { key: 'equipment', label: 'Equipment' },
-  { key: 'collection', label: 'Collection' },
+  { key: 'collection', label: 'Data collection' },
   { key: 'display', label: 'Display' },
   { key: 'alarms', label: 'Alarms' },
-  { key: 'terminology', label: 'Terminology' },
-  { key: 'delivery', label: 'Data delivery' },
+  { key: 'terminology', label: 'Labels' },
+  { key: 'delivery', label: 'Data export' },
+  { key: 'updates', label: 'Software update' },
 ]
 const initialHash = location.hash.slice(1)
-const view = ref<View>(initialHash === 'delivery' ? 'settings' : views.includes(initialHash as View) ? initialHash as View : 'overview')
+const view = ref<View>(initialHash === 'delivery' || initialHash === 'updates' || initialHash === 'identity' ? 'settings' : views.includes(initialHash as View) ? initialHash as View : 'overview')
 const snapshot = ref<Snapshot>({})
 const catalog = ref<Catalog>({ registers: [] })
-const diagnostics = ref<Record<string, any>>({})
 const delivery = ref<DeliveryStatus>({})
 const updateStatus = ref<SoftwareUpdateStatus>({ state: 'idle' })
 const autoInstallSaving = ref(false)
@@ -41,7 +41,7 @@ const dataError = ref('')
 const settings = ref<Record<string, any>>({ collection: {}, connection: {}, database: {}, limits: {} })
 const settingsLoading = ref(false)
 const settingsMessage = ref('')
-const settingsSection = ref<SettingsSection>(initialHash === 'delivery' ? 'delivery' : 'equipment')
+const settingsSection = ref<SettingsSection>(initialHash === 'delivery' ? 'delivery' : initialHash === 'updates' ? 'updates' : 'equipment')
 const identityForm = ref({ name: '', model: '', serial_number: '' })
 const displaySettings = ref({ unitSystem: 'imperial', temperatureUnit: 'F', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, precision: 2, staleSeconds: 15, startupView: 'overview' })
 const alarmSettings = ref({ communicationDelaySeconds: 10, bannerEnabled: true })
@@ -66,13 +66,11 @@ const pageInfo: Record<View, [string, string]> = {
   alarms: ['Alarm summary', 'Active abnormal conditions and communication status'],
   trends: ['Trends', 'Recorded SQLite history for selected metrics'],
   registers: ['Register explorer', 'Catalog reference and pilot tracking scope'],
-  diagnostics: ['Diagnostics', 'Collector, database, and connection health'],
-  identity: ['Identity', 'Configured compressor and applicable controller profile'],
-  settings: ['Settings', 'Equipment, collection, display, alarms, terminology, and data delivery'],
-  updates: ['Software update', 'Update SullairLink on this Pi'],
+  settings: ['Settings', 'Equipment, data collection, display, alarms, labels, data export, and software updates'],
 }
 const title = computed(() => pageInfo[view.value][0])
 const subtitle = computed(() => pageInfo[view.value][1])
+const updatePageVisible = computed(() => view.value === 'settings' && settingsSection.value === 'updates')
 const connected = computed(() => !!snapshot.value.connected)
 const contextPoints = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'context'))
 const faultPoint = computed(() => contextPoints.value.find((item) => item.pilot_dashboard_key === 'fault'))
@@ -86,8 +84,6 @@ const alarmItems = computed(() => [
 const trendDefinitions = computed(() => catalog.value.registers.filter((x) => (x.unit || x.metric) && (historyCounts.value[x.key] || 0) > 0))
 const trendKey = ref('')
 const trendDefinition = computed(() => trendDefinitions.value.find((x) => x.key === trendKey.value))
-const identityRegisters = computed(() => catalog.value.registers.filter((x) => x.category === 'sts_controller_identity'))
-const otherProfileIdentityRegisters = computed(() => catalog.value.registers.filter((x) => x.category === 'ws_controller_identity'))
 const liveMetrics = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'metric'))
 const operationCounters = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'counter'))
 const deliveryState = computed(() => {
@@ -102,7 +98,7 @@ function setView(next: View) {
   view.value = next
   location.hash = next
   if (next === 'trends' && !history.value.length) loadHistory()
-  if (next === 'updates') {
+  if (next === 'settings' && settingsSection.value === 'updates') {
     loadUpdateStatus()
     startUpdateStatusRefresh()
   } else {
@@ -167,10 +163,8 @@ async function refresh() {
   loading.value = true; dataError.value = ''
   try {
     const snapshotPromise = api<Snapshot>('/api/read')
-    const diagnosticsPromise = api<Record<string, any>>('/api/diagnostics')
     const deliveryPromise = api<DeliveryStatus>('/api/delivery')
     snapshot.value = await snapshotPromise
-    diagnostics.value = await diagnosticsPromise
     delivery.value = await deliveryPromise
     if (!metadataLoaded) {
       const [catalogResult, available, settingsResult, labels] = await Promise.all([
@@ -229,7 +223,7 @@ async function saveCheckInterval() {
 function startUpdateStatusRefresh() {
   if (updateStatusRefreshTimer !== undefined) return
   updateStatusRefreshTimer = window.setInterval(() => {
-    if (view.value === 'updates' && !updateBusy.value) void loadUpdateStatus()
+    if (updatePageVisible.value && !updateBusy.value) void loadUpdateStatus()
   }, 60_000)
 }
 function stopUpdateStatusRefresh() {
@@ -363,7 +357,7 @@ async function saveOperatorLabels() {
   try {
     const result = await api<{ labels: Record<string, string> }>('/api/operator-labels', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ labels: operatorLabels.value }) })
     operatorLabels.value = { ...operatorLabels.value, ...result.labels }
-    settingsMessage.value = 'Operator terminology saved to SQLite.'
+    settingsMessage.value = 'Labels saved to SQLite.'
   } catch (error) { settingsMessage.value = String(error) }
 }
 async function loadHistory() {
@@ -377,16 +371,33 @@ function closeModal() { selected.value = null; livePreview.value = null }
 
 function handleHashChange() {
   const requested = location.hash.slice(1)
-  if (requested === 'delivery') {
-    settingsSection.value = 'delivery'
+  if (requested === 'diagnostics') {
+    view.value = 'overview'
+    location.hash = 'overview'
+    return
+  }
+  if (requested === 'identity') {
+    settingsSection.value = 'equipment'
     view.value = 'settings'
     location.hash = 'settings'
+    return
+  }
+  if (requested === 'delivery' || requested === 'updates') {
+    settingsSection.value = requested
+    view.value = 'settings'
+    location.hash = 'settings'
+    if (requested === 'updates') {
+      loadUpdateStatus()
+      startUpdateStatusRefresh()
+    } else {
+      stopUpdateStatusRefresh()
+    }
     return
   }
   const next = requested as View
   if (views.includes(next)) {
     view.value = next
-    if (next === 'updates') {
+    if (next === 'settings' && updatePageVisible.value) {
       loadUpdateStatus()
       startUpdateStatusRefresh()
     } else {
@@ -397,10 +408,11 @@ function handleHashChange() {
 
 onMounted(() => {
   try { displaySettings.value = { ...displaySettings.value, ...JSON.parse(localStorage.getItem('sullairlink.display') || '{}') }; alarmSettings.value = { ...alarmSettings.value, ...JSON.parse(localStorage.getItem('sullairlink.alarm') || '{}') } } catch {}
-  if (initialHash === 'delivery') location.hash = 'settings'
+  if (initialHash === 'delivery' || initialHash === 'updates' || initialHash === 'identity') location.hash = 'settings'
+  if (initialHash === 'diagnostics') location.hash = 'overview'
   window.addEventListener('hashchange', handleHashChange)
   refresh()
-  if (view.value === 'updates') {
+  if (updatePageVisible.value) {
     loadUpdateStatus()
     startUpdateStatusRefresh()
   }
@@ -456,25 +468,23 @@ onBeforeUnmount(() => {
             <div v-for="item in operationCounters" :key="item.key" class="row"><span>{{ item.pilot_display_label || item.description || item.key }}</span><strong>{{ counter(item.pilot_dashboard_key || item.key) }}</strong></div>
           </div>
           <div class="card">
-            <div class="section-head"><h2>Telemetry delivery</h2><span class="pill" :class="deliveryState.className">{{ deliveryState.label }}</span></div>
+            <div class="section-head"><h2>Telemetry export</h2><span class="pill" :class="deliveryState.className">{{ deliveryState.label }}</span></div>
             <div class="kv">
               <div><small>Pending events</small><strong>{{ delivery.queue?.pending || 0 }}</strong></div>
               <div><small>Failed events</small><strong>{{ delivery.queue?.failed || 0 }}</strong></div>
               <div><small>Acknowledged</small><strong>{{ delivery.queue?.acknowledged || 0 }}</strong></div>
-              <div><small>Last successful delivery</small><strong>{{ delivery.last_success_at_utc ? formatTimestamp(delivery.last_success_at_utc) : 'None' }}</strong></div>
+              <div><small>Last successful export</small><strong>{{ delivery.last_success_at_utc ? formatTimestamp(delivery.last_success_at_utc) : 'None' }}</strong></div>
             </div>
-            <div v-if="delivery.backlog_state === 'growing' || delivery.backlog_state === 'warning'" class="queue-warning" role="status">Delivery backlog needs attention: {{ (delivery.queue?.pending || 0) + (delivery.queue?.failed || 0) }} events are waiting. Retries are backing off; check the endpoint and network.</div>
-            <div v-else-if="delivery.backlog_state === 'recovering'" class="queue-recovery" role="status">Delivery backlog is recovering: {{ (delivery.queue?.pending || 0) + (delivery.queue?.failed || 0) }} events remain. The warning clears at {{ delivery.backlog_recovery_threshold }} events.</div>
-            <div class="toolbar"><button @click="openSettingsSection('delivery')">Data delivery settings and queue</button></div>
+            <div v-if="delivery.backlog_state === 'growing' || delivery.backlog_state === 'warning'" class="queue-warning" role="status">Export backlog needs attention: {{ (delivery.queue?.pending || 0) + (delivery.queue?.failed || 0) }} events are waiting. Retries are backing off; check the endpoint and network.</div>
+            <div v-else-if="delivery.backlog_state === 'recovering'" class="queue-recovery" role="status">Export backlog is recovering: {{ (delivery.queue?.pending || 0) + (delivery.queue?.failed || 0) }} events remain. The warning clears at {{ delivery.backlog_recovery_threshold }} events.</div>
+            <div class="toolbar"><button @click="openSettingsSection('delivery')">Data export settings and queue</button></div>
           </div>
         </div>
       </section>
       <section v-else-if="view === 'trends'"><div v-if="trendDefinitions.length" class="toolbar"><select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ item.description || item.key }} ({{ historyCounts[item.key] }} samples)</option></select><button @click="loadHistory">Load history</button></div><div v-if="trendDefinitions.length" class="card"><div class="section-head"><h2>{{ trendDefinition?.description || 'Trend' }}</h2><span class="muted">{{ history.length }} samples</span></div><div v-if="historyError" class="notice">{{ historyError }}</div><TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" /></div><div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div></section>
-      <section v-else-if="view === 'diagnostics'"><div class="grid cols"><div class="card"><h2>Collector</h2><div class="kv"><div><small>Connection</small><strong>{{ connected ? 'Connected' : 'Offline' }}</strong></div><div><small>Collector</small><strong>{{ snapshot.collector?.running ? 'Running' : 'Stopped' }}</strong></div><div><small>Recording</small><strong>{{ snapshot.collector?.recording_enabled ? 'Enabled' : 'Disabled' }}</strong></div><div><small>Last update</small><strong>{{ snapshot.time ? formatTimestamp(snapshot.time) : '—' }}</strong></div></div></div><div class="card"><h2>Connection</h2><div class="kv"><div v-for="(value, key) in diagnostics.connection" :key="key"><small>{{ key }}</small><strong>{{ value }}</strong></div></div></div></div><div class="card"><h2>Database and catalog</h2><pre>{{ JSON.stringify({ database: diagnostics.database, catalog: diagnostics.catalog }, null, 2) }}</pre></div></section>
-      <section v-else-if="view === 'identity'"><div class="grid cols"><div class="card"><h2>In-scope compressor</h2><p class="muted">Configured asset identity used in telemetry batches.</p><div class="kv"><div><small>Name</small><strong>{{ settings.connection.compressor_name || 'Not set' }}</strong></div><div><small>Model</small><strong>{{ settings.connection.compressor_model || 'Not set' }}</strong></div><div><small>Serial number</small><strong>{{ settings.connection.compressor_serial_number || 'Not entered' }}</strong></div><div><small>Register profile</small><strong>STS</strong></div></div></div><div class="card"><h2>STS controller identity registers</h2><p class="muted">The current data map contains no STS controller identity register definitions. Compressor model and serial above come from configured asset metadata.</p><div v-if="identityRegisters.length" class="list"><div v-for="item in identityRegisters" :key="item.key" class="row" @click="openRegister(item)"><span>{{ item.description }} ({{ item.documented_address ?? item.address }})</span><strong>{{ item.key }}</strong></div></div><div v-else class="empty">No STS controller identity registers are cataloged.</div></div></div><div class="card"><h2>Other controller profile definitions</h2><p class="muted">These definitions are in the full catalog and data map; they are not assigned to this compressor's STS pilot profile.</p><div class="table-wrap"><table><thead><tr><th>Register</th><th>Description</th><th>Address</th><th>Type</th><th>Catalog evidence</th></tr></thead><tbody><tr v-for="item in otherProfileIdentityRegisters" :key="item.key" @click="openRegister(item)"><td>{{ item.key }}</td><td>{{ item.description }}</td><td>{{ item.address }}</td><td>{{ item.raw_type || '—' }}</td><td>{{ item.implementation_status }}</td></tr><tr v-if="!otherProfileIdentityRegisters.length"><td colspan="5" class="empty">No other profile identity definitions are cataloged.</td></tr></tbody></table></div></div></section>
       <section v-else-if="view === 'settings'">
         <nav class="settings-tabs" aria-label="Settings sections">
-          <button v-for="item in settingsSections" :key="item.key" type="button" :aria-current="settingsSection === item.key ? 'page' : undefined" :class="{ active: settingsSection === item.key }" @click="settingsSection = item.key">{{ item.label }}</button>
+          <button v-for="item in settingsSections" :key="item.key" type="button" :aria-current="settingsSection === item.key ? 'page' : undefined" :class="{ active: settingsSection === item.key }" @click="openSettingsSection(item.key)">{{ item.label }}</button>
         </nav>
 
         <div v-if="settingsSection === 'equipment'" class="settings-grid">
@@ -503,7 +513,7 @@ onBeforeUnmount(() => {
 
         <div v-else-if="settingsSection === 'collection'" class="settings-grid">
           <div class="card">
-            <h2>Collection</h2><p class="muted">Runtime collector settings. Changes affect local polling only.</p>
+            <h2>Data collection</h2><p class="muted">Runtime collector settings. Changes affect local polling only.</p>
             <div class="form-grid">
               <label>Live poll interval (seconds)<input v-model.number="settings.collection.fast_interval_seconds" type="number" min="1" max="60"></label>
               <label>Counter poll interval (seconds)<input v-model.number="settings.collection.counter_interval_seconds" type="number" min="10" max="3600"></label>
@@ -551,7 +561,7 @@ onBeforeUnmount(() => {
           <DeliverySettings :delivery="delivery" @saved="delivery = $event" />
           <div class="settings-grid">
             <div class="card">
-              <h2>Delivery status</h2>
+              <h2>Export status</h2>
               <div class="section-head"><span class="pill" :class="deliveryState.className">{{ deliveryState.label }}</span></div>
               <p class="muted">Remote export sends completed telemetry and never changes controller values.</p>
               <div class="kv">
@@ -565,13 +575,13 @@ onBeforeUnmount(() => {
             </div>
             <div class="card">
               <h2>Queue health</h2>
-              <p class="muted">Completed local polls are queued before delivery. A temporary Wi-Fi or API outage does not discard queued data.</p>
+              <p class="muted">Completed local polls are queued before export. A temporary Wi-Fi or API outage does not discard queued data.</p>
               <div class="kv">
                 <div><small>Queued total</small><strong>{{ delivery.queue?.total || 0 }}</strong></div>
                 <div><small>Pending</small><strong>{{ delivery.queue?.pending || 0 }}</strong></div>
                 <div><small>Failed</small><strong>{{ delivery.queue?.failed || 0 }}</strong></div>
                 <div><small>Acknowledged</small><strong>{{ delivery.queue?.acknowledged || 0 }}</strong></div>
-                <div><small>Last successful delivery</small><strong>{{ delivery.last_success_at_utc ? formatTimestamp(delivery.last_success_at_utc) : 'None' }}</strong></div>
+                <div><small>Last successful export</small><strong>{{ delivery.last_success_at_utc ? formatTimestamp(delivery.last_success_at_utc) : 'None' }}</strong></div>
                 <div><small>Worker</small><strong>{{ delivery.worker_running ? 'Running' : 'Stopped' }}</strong></div>
               </div>
               <div v-if="delivery.backlog_state === 'growing' || delivery.backlog_state === 'warning'" class="queue-warning" role="status">Backlog warning: {{ (delivery.queue?.pending || 0) + (delivery.queue?.failed || 0) }} events waiting. Failed events retry with bounded backoff, up to one hour.</div>
@@ -581,11 +591,8 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-        <OperatorTerminology v-else :labels="operatorLabels" @saved="applyOperatorLabels" />
-        <div v-if="settingsMessage" class="notice" role="status">{{ settingsMessage }}</div>
-      </section>
-      <section v-else-if="view === 'updates'">
-        <div class="card">
+        <div v-else-if="settingsSection === 'updates'" class="settings-grid software-update-grid">
+          <div class="card">
           <div class="section-head">
             <div><div class="eyebrow">Pi maintenance</div><h2>Software update</h2></div>
             <span class="pill" :class="updateStatus.state === 'error' ? 'alarm' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'ok' : 'offline'">{{ updateBusy ? 'In progress' : updateStatus.state === 'error' ? 'Needs attention' : updateStatus.state === 'available' ? 'Update available' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'Up to date' : 'Not checked' }}</span>
@@ -623,8 +630,12 @@ onBeforeUnmount(() => {
           <button :disabled="!updateStatus.supported || updateBusy" @click="updateStatus.state === 'available' ? installSoftwareUpdate() : checkForUpdates()">{{ updateBusy ? (updateStatus.stage || 'Working…') : updateStatus.state === 'available' ? 'Install this update' : 'Check for updates' }}</button>
           <p v-if="updateStatus.message" class="notice" role="status" aria-live="polite">{{ updateStatus.message }}</p>
           <pre v-if="updateStatus.detail" class="update-detail">{{ updateStatus.detail }}</pre>
+          </div>
         </div>
+        <OperatorTerminology v-else :labels="operatorLabels" @saved="applyOperatorLabels" />
+        <div v-if="settingsMessage" class="notice" role="status">{{ settingsMessage }}</div>
       </section>
+
     </main>
   </div>
   <div v-if="selected" class="modal-back" @click.self="closeModal"><div class="modal"><div class="modal-head"><div><div class="eyebrow">Register definition</div><h2>{{ selected.description || selected.key }}</h2><div class="muted">{{ selected.key }}</div></div><button class="close" @click="closeModal">×</button></div><div class="kv modal-grid"><div v-for="item in [['Documented address',selected.documented_address ?? selected.address],['Wire address',selected.wire_address],['Width',selected.width],['Function',selected.function_code],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div></div><div class="live"><div class="eyebrow">Live data preview</div><strong v-if="previewLoading">Reading…</strong><strong v-else>{{ livePreview?.value ?? '—' }} {{ livePreview?.unit || '' }}</strong><div class="muted">Raw: {{ JSON.stringify(livePreview?.raw) || '—' }}</div><div v-if="livePreview?.error" class="notice">{{ livePreview.error }}</div><button @click="openRegister(selected!)">Refresh live value</button></div><p class="notice">{{ selected.notes || 'Verify provisional mappings against the HMI before relying on this value.' }}</p></div></div>

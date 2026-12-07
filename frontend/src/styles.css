@@ -489,6 +489,9 @@ section[v-if="view === 'alarms'"] .section-head .pill {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
+.software-update-grid > .card {
+  grid-column: 1 / -1;
+}
 .delivery-settings-page {
   display: grid;
   gap: 14px;
