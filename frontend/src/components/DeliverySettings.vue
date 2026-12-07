@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api, type DeliveryStatus } from '../api'
 
 const props = defineProps<{ delivery: DeliveryStatus }>()
@@ -22,7 +22,6 @@ const initialized = ref(false)
 const dirty = ref(false)
 const saving = ref(false)
 const message = ref('')
-let legacySummary: HTMLElement | null = null
 
 const credentialLabel = computed(() => form.value.auth_mode === 'bearer' ? 'Bearer token' : 'API key')
 const credentialPlaceholder = computed(() => {
@@ -43,17 +42,6 @@ const credentialStatus = computed(() => {
     ? `${credentialLabel.value} saved on this device. Its value is hidden.`
     : `${credentialLabel.value} not configured.`
 })
-
-function hideLegacySummary() {
-  legacySummary = Array.from(document.querySelectorAll<HTMLElement>('.main > section'))
-    .find((section) => section.querySelector('.status-value')) || null
-  if (legacySummary) legacySummary.style.display = 'none'
-}
-
-function restoreLegacySummary() {
-  if (legacySummary) legacySummary.style.display = ''
-  legacySummary = null
-}
 
 function sync() {
   form.value = {
@@ -76,9 +64,6 @@ function sync() {
 watch(() => props.delivery, (value) => {
   if (!initialized.value || (!dirty.value && value.payload_schema)) sync()
 }, { immediate: true, deep: true })
-
-onMounted(hideLegacySummary)
-onBeforeUnmount(restoreLegacySummary)
 
 async function save() {
   saving.value = true
