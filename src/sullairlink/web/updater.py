@@ -30,7 +30,7 @@ class SoftwareUpdater:
         self.restart_requested = False
         self._status_path = self.root / "data" / "sullairlink-update-status.json"
         self._installed_path = self.root / "data" / "sullairlink-installed-commit"
-        self._status = self._load_status()
+        self._status: dict[str, Any] = self._load_status()
         self._restart_policy = self._read_restart_policy()
         self._installed_version = self._commit_info("HEAD")
         self._installed_at = self._read_installed_at()
@@ -201,7 +201,7 @@ class SoftwareUpdater:
         available_version: dict[str, str] | None | object = _UNSET,
         last_checked_at: str | None | object = _UNSET,
     ) -> None:
-        status = {
+        status: dict[str, Any] = {
             **self._status,
             "state": state,
             "stage": stage,
@@ -246,7 +246,7 @@ class SoftwareUpdater:
                 }
             state = "checking" if action == "check" else "updating"
             message = "Checking GitHub for updates…" if action == "check" else "Preparing installation…"
-            self._status = {
+            status: dict[str, Any] = {
                 **self._status,
                 "state": state,
                 "stage": "GitHub" if action == "check" else "Checking local files…",
@@ -255,6 +255,7 @@ class SoftwareUpdater:
                 "commit": "",
                 "available_version": None if action == "check" else self._status.get("available_version"),
             }
+            self._status = status
             self._status_path.parent.mkdir(parents=True, exist_ok=True)
             temporary_path = self._status_path.with_suffix(".tmp")
             temporary_path.write_text(json.dumps(self._status), encoding="utf-8")
