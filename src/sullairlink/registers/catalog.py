@@ -142,6 +142,9 @@ class RegisterDefinition:
         if self.decoder == "state_code":
             return {"raw": value, "label": STATE_CODES.get(value, "Unknown state")}
 
+        if self.decoder == "sts_state_code":
+            return {"raw": value, "label": STS_STATE_CODES.get(value, "Unknown state")}
+
         if self.decoder == "fault_code":
             return {
                 "raw": value,
@@ -386,6 +389,11 @@ STATE_CODES = {
     28: "Brownout",
 }
 
+# The installed STS controller reports raw state 5 while its operator display
+# identifies the current condition as Standby. Preserve the generic
+# Modbus-spec label in STATE_CODES for other controller profiles.
+STS_STATE_CODES = {**STATE_CODES, 5: "Standby"}
+
 
 VALUE_LABELS = tuple(
     [
@@ -398,7 +406,7 @@ VALUE_LABELS = tuple(
         RegisterValueLabel(
             "state", raw, label, "STS compressor operating state", "STS controller", verified=True
         )
-        for raw, label in STATE_CODES.items()
+        for raw, label in STS_STATE_CODES.items()
     ]
     + [
         RegisterValueLabel(
@@ -426,7 +434,7 @@ _CATALOG.extend(
         _input("fault", "FAULT", 53003, "Active fault code", "active_fault_code", category="machine_status", decoder="fault_code", status="poc_live"),
         _input("mode", "MODE", 53004, "Operating mode of the machine", "operating_mode", category="machine_status", decoder="mode_code", status="poc_live"),
         _input("superseq_state", "SUPERSEQ_STATE", 53005, "ID compatible with supervisor sequencing", "supervisor_sequence_state", category="sequencing", status="poc_extended"),
-        _input("state", "MSTATE", 53006, "Main state of the machine", "machine_state", category="machine_status", decoder="state_code", status="poc_live"),
+        _input("state", "MSTATE", 53006, "Main state of the machine", "machine_state", category="machine_status", decoder="sts_state_code", status="poc_live", notes="Raw state 5 is displayed as Standby on the installed STS controller."),
         _input("clock_ymd", "CLOCK_YMD", 53007, "Packed controller date", "controller_date", category="controller_diagnostics", decoder="packed_ymd", status="poc_extended"),
         _input("clock_hm", "CLOCK_HM", 53008, "Packed controller hour and minute", "controller_time", category="controller_diagnostics", decoder="packed_hm", status="poc_extended"),
         _input("clock_sf", "CLOCK_SF", 53009, "Packed controller seconds and fractional seconds", "controller_subsecond", category="controller_diagnostics", decoder="packed_sf", status="poc_extended"),
@@ -1091,6 +1099,7 @@ __all__ = [
     "RegisterValueLabel",
     "SPECIFICATION",
     "SPECIFICATION_URL",
+    "STS_STATE_CODES",
     "STATE_CODES",
     "VALUE_LABELS",
     "catalog_json",

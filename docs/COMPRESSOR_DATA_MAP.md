@@ -156,7 +156,7 @@ The Sullair specification lists the clock tags at documented addresses 52516-525
 |---|---:|---:|---:|---:|---|---|---|---|
 | `fault` / `FAULT` | 53003 | 53002 | 1 | 4 | Active fault code | active_fault_code - - - x1 | `fault_code` - `poc_live` |  |
 | `mode` / `MODE` | 53004 | 53003 | 1 | 4 | Operating mode of the machine | operating_mode - - - x1 | `mode_code` - `poc_live` |  |
-| `state` / `MSTATE` | 53006 | 53005 | 1 | 4 | Main state of the machine | machine_state - - - x1 | `state_code` - `poc_live` |  |
+| `state` / `MSTATE` | 53006 | 53005 | 1 | 4 | Main state of the machine | machine_state - - - x1 | `sts_state_code` - `poc_live` | Raw value 5 is shown as Standby on the installed STS controller; the Modbus specification labels it AUTOENABLED. |
 
 ### `minute_meters_and_counters`
 
@@ -525,7 +525,7 @@ Verify these against the manuals before declaring authoritative.
 
 **STS modes:** 0 = Manually stopped; 1 = Constant mode; 2 = Automatic mode
 
-**STS states:** 1 = Power-up; 2 = Faulted; 3 = Ready; 4 = Enabled; 5 = Auto-enabled; 6 = Waiting for blowdown; 7 = Prestart; 8 = Start; 9 = Pause; 10 = Unloaded; 11 = Loading; 12 = Full load; 13 = Modulating; 14 = Stopping; 15 = Remote unload; 16 = Remote stopping; 17 = Faulting; 18 = Unloading; 19 = Remote unloading; 20 = Pre-cool dryer; 21 = Flush water; 22 = Fill water; 23 = Jog water pump; 24 = Post-run fluid pump; 25 = Pre-run fluid pump; 26 = Post-run fluid pump - remote; 27 = Post-run fluid pump - automatic; 28 = Brownout
+**STS states:** 1 = Power-up; 2 = Faulted; 3 = Ready; 4 = Enabled; 5 = Standby on the installed controller (Modbus specification label: Auto-enabled); 6 = Waiting for blowdown; 7 = Prestart; 8 = Start; 9 = Pause; 10 = Unloaded; 11 = Loading; 12 = Full load; 13 = Modulating; 14 = Stopping; 15 = Remote unload; 16 = Remote stopping; 17 = Faulting; 18 = Unloading; 19 = Remote unloading; 20 = Pre-cool dryer; 21 = Flush water; 22 = Fill water; 23 = Jog water pump; 24 = Post-run fluid pump; 25 = Pre-run fluid pump; 26 = Post-run fluid pump - remote; 27 = Post-run fluid pump - automatic; 28 = Brownout
 
 ---
 
