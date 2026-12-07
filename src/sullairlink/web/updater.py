@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 import subprocess
 import sys
@@ -29,6 +30,7 @@ class SoftwareUpdater:
         self._status = self._load_status()
         self._restart_policy = self._read_restart_policy()
         self._installed_version = self._commit_info("HEAD")
+        self._installed_at = self._read_installed_at()
         self._working_tree_dirty = self._is_working_tree_dirty()
 
         if self._status["state"] == "restarting":
@@ -69,6 +71,44 @@ class SoftwareUpdater:
     def _is_working_tree_dirty(self) -> bool:
         result = self._git(["status", "--porcelain"])
         return bool(result and result.returncode == 0 and result.stdout.strip())
+
+    def _read_installed_at(self) -> str | None:
+        """Read the Pi installation time for the currently checked-out commit."""
+
+        if not self._installed_version:
+            return None
+        try:
+            raw = self._installed_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+
+        try:
+            record = json.loads(raw)
+        except json.JSONDecodeError:
+            record = None
+
+        if isinstance(record, dict):
+            if record.get("commit") != self._installed_version["commit"]:
+                return None
+            installed_at = record.get("installed_at")
+            return installed_at if isinstance(installed_at, str) else None
+
+        # Older updater releases stored only the commit hash. The marker's
+        # modification time was written after pip completed, so it is a usable
+        # installation timestamp when it matches the running version.
+        if raw == self._installed_version["commit"]:
+            try:
+                return datetime.fromtimestamp(
+                    self._installed_path.stat().st_mtime
+                ).astimezone().isoformat(timespec="seconds")
+            except OSError:
+                return None
+        return None
+
+    def _installed_version_payload(self) -> dict[str, str | None] | None:
+        if not self._installed_version:
+            return None
+        return {**self._installed_version, "installed_at": self._installed_at}
 
     def _read_restart_policy(self) -> str:
         if not sys.platform.startswith("linux") or not os.environ.get("INVOCATION_ID"):
@@ -151,7 +191,7 @@ class SoftwareUpdater:
         with self._lock:
             return {
                 **self._status,
-                "installed_version": self._installed_version,
+                "installed_version": self._installed_version_payload(),
                 "working_tree_dirty": self._working_tree_dirty,
                 "supported": self.supported,
                 "reason": self.unavailable_reason,
@@ -166,7 +206,7 @@ class SoftwareUpdater:
             if self._thread and self._thread.is_alive():
                 return {
                     **self._status,
-                    "installed_version": self._installed_version,
+                    "installed_version": self._installed_version_payload(),
                     "working_tree_dirty": self._working_tree_dirty,
                     "supported": self.supported,
                     "reason": self.unavailable_reason,
@@ -195,7 +235,7 @@ class SoftwareUpdater:
             self._thread.start()
             return {
                 **self._status,
-                "installed_version": self._installed_version,
+                "installed_version": self._installed_version_payload(),
                 "working_tree_dirty": self._working_tree_dirty,
                 "supported": self.supported,
                 "reason": self.unavailable_reason,
@@ -290,6 +330,7 @@ class SoftwareUpdater:
                 stage="Downloading the latest SullairLink…", timeout=120, action=action,
             )
             self._installed_version = self._commit_info("HEAD")
+            self._installed_at = self._read_installed_at()
             self._command(
                 [sys.executable, "-m", "pip", "install", "."],
                 stage="Installing the Python update…", timeout=600, action=action,
@@ -299,7 +340,14 @@ class SoftwareUpdater:
 
             self._installed_path.parent.mkdir(parents=True, exist_ok=True)
             marker_temp = self._installed_path.with_suffix(".tmp")
-            marker_temp.write_text(available_version["commit"], encoding="utf-8")
+            self._installed_at = datetime.now().astimezone().isoformat(timespec="seconds")
+            marker_temp.write_text(
+                json.dumps({
+                    "commit": available_version["commit"],
+                    "installed_at": self._installed_at,
+                }),
+                encoding="utf-8",
+            )
             marker_temp.replace(self._installed_path)
             self._set_status(
                 "restarting",

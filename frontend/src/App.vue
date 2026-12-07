@@ -379,7 +379,8 @@ onBeforeUnmount(() => {
               <h3>Installed version</h3>
               <strong>{{ updateStatus.installed_version?.commit || 'Version unavailable' }}</strong>
               <p>{{ updateStatus.installed_version?.title || 'Could not read the local Git commit.' }}</p>
-              <small v-if="updateStatus.installed_version?.date">Committed {{ formatCommitDate(updateStatus.installed_version.date) }}</small>
+              <small>{{ updateStatus.installed_version?.installed_at ? `Installed on ${formatCommitDate(updateStatus.installed_version.installed_at)}` : 'Install date not recorded for this version.' }}</small>
+              <small v-if="updateStatus.installed_version?.date">Commit created {{ formatCommitDate(updateStatus.installed_version.date) }}</small>
               <p v-if="updateStatus.working_tree_dirty" class="notice">This checkout has local changes in addition to the commit shown.</p>
             </div>
             <div v-if="updateStatus.available_version" class="version-panel">

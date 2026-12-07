@@ -63,6 +63,7 @@ export type SoftwareCommitVersion = {
   commit: string
   title: string
   date: string
+  installed_at?: string | null
 }
 
 export type SoftwareUpdateStatus = {
