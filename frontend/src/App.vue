@@ -43,6 +43,7 @@ const LIVE_REFRESH_MS = 5000
 let metadataLoaded = false
 let refreshActive = false
 let updatePollTimer: number | undefined
+let updateStatusRefreshTimer: number | undefined
 let reloadAfterUpdate = false
 
 const updateBusy = computed(() => ['checking', 'updating', 'restarting'].includes(updateStatus.value.state || ''))
@@ -102,7 +103,12 @@ function setView(next: View) {
   view.value = next
   location.hash = next
   if (next === 'trends' && !history.value.length) loadHistory()
-  if (next === 'updates') loadUpdateStatus()
+  if (next === 'updates') {
+    loadUpdateStatus()
+    startUpdateStatusRefresh()
+  } else {
+    stopUpdateStatusRefresh()
+  }
 }
 function formatTimestamp(value: unknown) {
   if (typeof value !== 'string' || !value) return value ?? '—'
@@ -192,6 +198,16 @@ async function loadUpdateStatus() {
   } catch (error) {
     updateStatus.value = { state: 'error', supported: false, message: String(error) }
   }
+}
+function startUpdateStatusRefresh() {
+  if (updateStatusRefreshTimer !== undefined) return
+  updateStatusRefreshTimer = window.setInterval(() => {
+    if (view.value === 'updates' && !updateBusy.value) void loadUpdateStatus()
+  }, 60_000)
+}
+function stopUpdateStatusRefresh() {
+  if (updateStatusRefreshTimer !== undefined) window.clearInterval(updateStatusRefreshTimer)
+  updateStatusRefreshTimer = undefined
 }
 function startUpdatePolling() {
   if (updatePollTimer !== undefined) return
@@ -295,7 +311,12 @@ function handleHashChange() {
   const next = location.hash.slice(1) as View
   if (views.includes(next)) {
     view.value = next
-    if (next === 'updates') loadUpdateStatus()
+    if (next === 'updates') {
+      loadUpdateStatus()
+      startUpdateStatusRefresh()
+    } else {
+      stopUpdateStatusRefresh()
+    }
   }
 }
 
@@ -303,7 +324,10 @@ onMounted(() => {
   try { displaySettings.value = { ...displaySettings.value, ...JSON.parse(localStorage.getItem('sullairlink.display') || '{}') }; alarmSettings.value = { ...alarmSettings.value, ...JSON.parse(localStorage.getItem('sullairlink.alarm') || '{}') } } catch {}
   window.addEventListener('hashchange', handleHashChange)
   refresh()
-  if (view.value === 'updates') loadUpdateStatus()
+  if (view.value === 'updates') {
+    loadUpdateStatus()
+    startUpdateStatusRefresh()
+  }
   liveTimer = window.setInterval(refreshLiveSnapshot, LIVE_REFRESH_MS)
 })
 
@@ -311,6 +335,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('hashchange', handleHashChange)
   if (liveTimer !== undefined) window.clearInterval(liveTimer)
   if (updatePollTimer !== undefined) window.clearInterval(updatePollTimer)
+  stopUpdateStatusRefresh()
 })
 </script>
 
@@ -374,6 +399,8 @@ onBeforeUnmount(() => {
             <span class="pill" :class="updateStatus.state === 'error' ? 'alarm' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'ok' : 'offline'">{{ updateBusy ? 'In progress' : updateStatus.state === 'error' ? 'Needs attention' : updateStatus.state === 'available' ? 'Update available' : updateStatus.state === 'up_to_date' || updateStatus.state === 'complete' ? 'Up to date' : 'Not checked' }}</span>
           </div>
           <p class="muted">Check GitHub’s main branch to compare versions. Installing an update restarts SullairLink and briefly pauses monitoring; it does not write to the compressor.</p>
+          <p v-if="updateStatus.supported" class="muted">The Pi checks for updates automatically every six hours. Updates are never installed automatically.</p>
+          <p v-if="updateStatus.last_checked_at" class="muted">Last successful check: {{ formatCommitDate(updateStatus.last_checked_at) }}</p>
           <div class="version-grid">
             <div class="version-panel">
               <h3>Installed version</h3>

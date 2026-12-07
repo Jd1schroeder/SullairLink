@@ -8,12 +8,15 @@ from datetime import datetime
 from pathlib import Path
 import subprocess
 import sys
+import time
 from threading import Lock, Thread
 from typing import Any, Callable
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 _UNSET = object()
+AUTOMATIC_CHECK_INITIAL_DELAY_SECONDS = 60
+AUTOMATIC_CHECK_INTERVAL_SECONDS = 6 * 60 * 60
 
 
 class SoftwareUpdater:
@@ -43,9 +46,30 @@ class SoftwareUpdater:
                 "error",
                 "The previous update stopped before it finished. You can try again.",
             )
+        self._start_periodic_checks()
 
     def set_restart_callback(self, callback: Callable[[], None]) -> None:
         self._restart_callback = callback
+
+    def _start_periodic_checks(self) -> None:
+        if not self.supported:
+            return
+        Thread(
+            target=self._periodic_check_loop,
+            name="sullairlink-periodic-update-check",
+            daemon=True,
+        ).start()
+
+    def _periodic_check_loop(self) -> None:
+        delay = AUTOMATIC_CHECK_INITIAL_DELAY_SECONDS
+        while True:
+            # Keep GitHub access off the web request and collector threads.
+            time.sleep(delay)
+            try:
+                self.start("check")
+            except ValueError:
+                return
+            delay = AUTOMATIC_CHECK_INTERVAL_SECONDS
 
     def _git(self, args: list[str], *, timeout: int = 15) -> subprocess.CompletedProcess[str] | None:
         try:
@@ -152,12 +176,13 @@ class SoftwareUpdater:
                     "detail": status.get("detail", ""),
                     "commit": status.get("commit", ""),
                     "available_version": available if isinstance(available, dict) else None,
+                    "last_checked_at": status.get("last_checked_at"),
                 }
         except (OSError, json.JSONDecodeError):
             pass
         return {
             "state": "idle", "stage": "", "message": "", "detail": "",
-            "commit": "", "available_version": None,
+            "commit": "", "available_version": None, "last_checked_at": None,
         }
 
     def _set_status(
@@ -169,6 +194,7 @@ class SoftwareUpdater:
         detail: str = "",
         commit: str = "",
         available_version: dict[str, str] | None | object = _UNSET,
+        last_checked_at: str | None | object = _UNSET,
     ) -> None:
         status = {
             **self._status,
@@ -180,6 +206,8 @@ class SoftwareUpdater:
         }
         if available_version is not _UNSET:
             status["available_version"] = available_version
+        if last_checked_at is not _UNSET:
+            status["last_checked_at"] = last_checked_at
         with self._lock:
             self._status = status
             self._status_path.parent.mkdir(parents=True, exist_ok=True)
@@ -299,6 +327,15 @@ class SoftwareUpdater:
             available_version = self._commit_info("origin/main")
             if not available_version:
                 raise RuntimeError("Could not read the latest GitHub commit details.")
+            last_checked_at = datetime.now().astimezone().isoformat(timespec="seconds")
+            self._set_status(
+                self._status["state"],
+                self._status["message"],
+                stage=self._status["stage"],
+                detail=self._status["detail"],
+                commit=self._status["commit"],
+                last_checked_at=last_checked_at,
+            )
 
             if action == "check":
                 if behind:
@@ -306,6 +343,7 @@ class SoftwareUpdater:
                         "available",
                         "An update is available. Review the version below, then install it when ready.",
                         available_version=available_version,
+                        last_checked_at=last_checked_at,
                     )
                 else:
                     self._set_status(
@@ -313,6 +351,7 @@ class SoftwareUpdater:
                         "SullairLink is already up to date.",
                         commit=available_version["commit"],
                         available_version=available_version,
+                        last_checked_at=last_checked_at,
                     )
                 return
 
@@ -322,6 +361,7 @@ class SoftwareUpdater:
                     "SullairLink is already up to date.",
                     commit=available_version["commit"],
                     available_version=available_version,
+                    last_checked_at=last_checked_at,
                 )
                 return
 
@@ -355,6 +395,7 @@ class SoftwareUpdater:
                 stage="Restarting SullairLink…",
                 commit=available_version["commit"],
                 available_version=available_version,
+                last_checked_at=last_checked_at,
             )
             self.restart_requested = True
             if self._restart_callback:
@@ -362,7 +403,7 @@ class SoftwareUpdater:
         except Exception as error:
             self._set_status(
                 "error",
-                "Update did not finish.",
+                "Could not check GitHub for updates." if action == "check" else "Update did not finish.",
                 stage="Update stopped",
                 detail=str(error),
             )

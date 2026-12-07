@@ -74,6 +74,7 @@ export type SoftwareUpdateStatus = {
   detail?: string
   commit?: string
   reason?: string
+  last_checked_at?: string | null
   installed_version?: SoftwareCommitVersion | null
   available_version?: SoftwareCommitVersion | null
   working_tree_dirty?: boolean
