@@ -11,6 +11,7 @@ echarts.use([LineChart, DataZoomComponent, GridComponent, TooltipComponent, SVGR
 const props = defineProps<{ observations: Observation[]; unit?: string; temperatureUnit?: string }>()
 const host = ref<HTMLElement | null>(null)
 let chart: echarts.ECharts | null = null
+let resizeObserver: ResizeObserver | null = null
 
 function displayedUnit() {
   return ['degf', 'degc'].includes((props.unit || '').toLowerCase())
@@ -29,6 +30,7 @@ function displayedValue(raw: unknown) {
 function renderChart() {
   if (!host.value) return
   if (!props.observations.length) { chart?.clear(); return }
+  if (!host.value.clientWidth || !host.value.clientHeight) return
   chart ??= echarts.init(host.value, undefined, { renderer: 'svg' })
   const unit = displayedUnit()
   const data = props.observations.filter((item) => item.decoded_numeric !== null && item.decoded_numeric !== undefined).slice().reverse().map((item) => [item.captured_at_utc, displayedValue(item.decoded_numeric)])
@@ -43,9 +45,19 @@ function renderChart() {
     series: [{ type: 'line', data, showSymbol: false, smooth: false, connectNulls: false, lineStyle: { color: '#2f6474', width: 2 }, itemStyle: { color: '#2f6474' }, emphasis: { focus: 'series' } }],
   }, true)
 }
-function resize() { chart?.resize() }
-onMounted(async () => { await nextTick(); renderChart(); window.addEventListener('resize', resize) })
+function resize() {
+  if (!host.value?.clientWidth || !host.value.clientHeight) return
+  if (chart) chart.resize()
+  else renderChart()
+}
+onMounted(async () => {
+  await nextTick()
+  renderChart()
+  resizeObserver = new ResizeObserver(resize)
+  if (host.value) resizeObserver.observe(host.value)
+  window.addEventListener('resize', resize)
+})
 watch(() => [props.observations, props.unit, props.temperatureUnit], renderChart, { deep: true })
-onBeforeUnmount(() => { window.removeEventListener('resize', resize); chart?.dispose(); chart = null })
+onBeforeUnmount(() => { window.removeEventListener('resize', resize); resizeObserver?.disconnect(); chart?.dispose(); chart = null })
 </script>
 <template><div ref="host" class="trend-chart"><div v-if="!observations.length" class="empty">No recorded history for this register yet.</div></div></template>
