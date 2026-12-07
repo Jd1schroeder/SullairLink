@@ -135,7 +135,7 @@ function formatTemperature(raw: unknown, sourceUnit?: string) {
   let temperature = raw
   if (unit === 'degf' && targetUnit === 'C') temperature = (raw - 32) * 5 / 9
   else if (unit === 'degc' && targetUnit === 'F') temperature = raw * 9 / 5 + 32
-  return `${temperature.toFixed(1)}°${targetUnit}`
+  return `${temperature.toFixed(1)}° ${targetUnit}`
 }
 function value(key: string, fallback = '—') {
   const item = snapshot.value.values?.[key]
