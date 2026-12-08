@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, type Catalog, type DeliveryStatus, type Observation, type RegisterDefinition, type Snapshot, type SoftwareUpdateStatus } from './api'
+import logoUrl from './assets/sullairlink_logo.png'
 import OperatorTerminology from './components/OperatorTerminology.vue'
 import DeliverySettings from './components/DeliverySettings.vue'
 import RegisterExplorer from './components/RegisterExplorer.vue'
@@ -438,7 +439,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="shell">
-    <aside class="side"><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div><nav><a v-for="item in views" :key="item" :class="{ active: view === item }" :href="`#${item}`">{{ pageInfo[item][0] }}</a></nav><div class="side-foot"><small>Last sample</small><br><span>{{ formatTimestamp(snapshot.time || '') || 'No data yet' }}</span></div></aside>
+    <aside class="side"><div class="brand-lockup"><img class="brand-logo" :src="logoUrl" alt=""><div><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div></div></div><nav><a v-for="item in views" :key="item" :class="{ active: view === item }" :href="`#${item}`">{{ pageInfo[item][0] }}</a></nav><div class="side-foot"><small>Last sample</small><br><span>{{ formatTimestamp(snapshot.time || '') || 'No data yet' }}</span></div></aside>
     <main class="main"><header class="top"><div><div class="eyebrow">Sullair compressor</div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="top-actions"><span class="pill" :class="connected ? 'ok' : 'offline'">{{ connected ? 'Connected' : 'Communication offline' }}</span><button @click="refresh">{{ loading ? 'Refreshing…' : 'Refresh' }}</button></div></header>
       <div v-if="dataError" class="notice">{{ dataError }}</div>
       <div v-if="alarmItems.length" class="alarm-banner" role="status"><div><strong>{{ alarmItems.length }} abnormal condition{{ alarmItems.length === 1 ? '' : 's' }}</strong><span>{{ alarmItems[0].title }} · {{ alarmItems[0].detail }}</span></div><button class="alarm-link" @click="setView('alarms')">Open alarm summary</button></div>

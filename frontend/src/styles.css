@@ -84,15 +84,29 @@ button:disabled {
   background: var(--surface-sidebar);
   color: var(--text);
 }
+.brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.brand-logo {
+  flex: 0 0 auto;
+  width: 50px;
+  height: 50px;
+  object-fit: contain;
+}
 .brand {
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 800;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.025em;
 }
 .side-sub {
   color: var(--muted);
   font-size: 12px;
-  margin: 4px 0 28px;
+  margin: 3px 0 0;
 }
 .side nav {
   display: grid;
@@ -544,6 +558,16 @@ section[v-if="view === 'alarms'"] .section-head .pill {
 .software-update-grid > .card {
   grid-column: 1 / -1;
 }
+.software-update-grid .update-interval {
+  grid-template-columns: minmax(220px, 360px) max-content;
+  justify-content: start;
+  align-items: end;
+}
+.software-update-grid .update-interval button {
+  justify-self: start;
+  margin: 0;
+  min-width: 130px;
+}
 .delivery-settings-page {
   display: grid;
   gap: 14px;
@@ -597,6 +621,11 @@ section[v-if="view === 'alarms'"] .section-head .pill {
 @media (max-width: 900px) {
   .settings-grid {
     grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 560px) {
+  .software-update-grid .update-interval {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 560px) {
