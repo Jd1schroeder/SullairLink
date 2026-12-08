@@ -8,7 +8,7 @@ import type { Observation } from '../api'
 
 echarts.use([LineChart, DataZoomComponent, GridComponent, TooltipComponent, SVGRenderer])
 
-const props = defineProps<{ observations: Observation[]; unit?: string; temperatureUnit?: string }>()
+const props = defineProps<{ observations: Observation[]; unit?: string; temperatureUnit?: string; timeZone?: string }>()
 const host = ref<HTMLElement | null>(null)
 let chart: echarts.ECharts | null = null
 let resizeObserver: ResizeObserver | null = null
@@ -26,6 +26,27 @@ function displayedValue(raw: unknown) {
   if (source === 'degc' && props.temperatureUnit === 'F') return value * 9 / 5 + 32
   return value
 }
+function formatChartTime(value: unknown) {
+  const timestamp = typeof value === 'number' ? value : new Date(String(value)).getTime()
+  if (!Number.isFinite(timestamp)) return String(value ?? '')
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      timeZone: props.timeZone || 'UTC', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    }).format(timestamp)
+  } catch {
+    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(timestamp)
+  }
+}
+function formatTooltip(params: unknown, unit: string) {
+  const point = (Array.isArray(params) ? params[0] : params) as { value?: unknown; axisValue?: unknown } | undefined
+  if (!point) return ''
+  const tuple = Array.isArray(point.value) ? point.value : undefined
+  const timestamp = tuple?.[0] ?? point.axisValue
+  const value = Number(tuple?.[1] ?? point.value)
+  if (!Number.isFinite(value)) return ''
+  const safeUnit = unit.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character] || character)
+  return `${formatChartTime(timestamp)}<br />${value.toFixed(2)}${safeUnit ? ` ${safeUnit}` : ''}`
+}
 
 function renderChart() {
   if (!host.value) return
@@ -38,10 +59,10 @@ function renderChart() {
     animation: false,
     backgroundColor: '#edf0f1',
     grid: { left: 62, right: 24, top: 40, bottom: 70, containLabel: true },
-    tooltip: { trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: '#778187', width: 1 } }, backgroundColor: '#f5f6f6', borderColor: '#aeb8bd', borderWidth: 1, textStyle: { color: '#252b2e' }, valueFormatter: (value: unknown) => `${Number(value).toFixed(2)}${unit ? ` ${unit}` : ''}` },
-    xAxis: { type: 'time', boundaryGap: false, axisLine: { lineStyle: { color: '#778187' } }, axisTick: { lineStyle: { color: '#778187' } }, axisLabel: { color: '#5e696e', hideOverlap: true }, splitLine: { show: false } },
+    tooltip: { trigger: 'axis', formatter: (params: unknown) => formatTooltip(params, unit || ''), axisPointer: { type: 'line', lineStyle: { color: '#778187', width: 1 } }, backgroundColor: '#f5f6f6', borderColor: '#aeb8bd', borderWidth: 1, textStyle: { color: '#252b2e' } },
+    xAxis: { type: 'time', boundaryGap: false, axisLine: { lineStyle: { color: '#778187' } }, axisTick: { lineStyle: { color: '#778187' } }, axisLabel: { color: '#5e696e', hideOverlap: true, formatter: (value: string | number) => formatChartTime(value) }, splitLine: { show: false } },
     yAxis: { type: 'value', scale: true, name: unit || '', nameTextStyle: { color: '#5e696e' }, axisLine: { show: true, lineStyle: { color: '#778187' } }, axisLabel: { color: '#5e696e' }, splitLine: { lineStyle: { color: '#d6dcde' } } },
-    dataZoom: [{ type: 'inside', filterMode: 'none' }, { type: 'slider', height: 16, bottom: 18, borderColor: '#aeb8bd', backgroundColor: '#e1e6e8', fillerColor: '#c5d2d6', handleStyle: { color: '#2f6474' }, textStyle: { color: '#5e696e' } }],
+    dataZoom: [{ type: 'inside', filterMode: 'none' }, { type: 'slider', height: 16, bottom: 18, labelFormatter: (value: number) => formatChartTime(value), borderColor: '#aeb8bd', backgroundColor: '#e1e6e8', fillerColor: '#c5d2d6', handleStyle: { color: '#2f6474' }, textStyle: { color: '#5e696e' } }],
     series: [{ type: 'line', data, showSymbol: false, smooth: false, connectNulls: false, lineStyle: { color: '#2f6474', width: 2 }, itemStyle: { color: '#2f6474' }, emphasis: { focus: 'series' } }],
   }, true)
 }
@@ -57,7 +78,7 @@ onMounted(async () => {
   if (host.value) resizeObserver.observe(host.value)
   window.addEventListener('resize', resize)
 })
-watch(() => [props.observations, props.unit, props.temperatureUnit], renderChart, { deep: true })
+watch(() => [props.observations, props.unit, props.temperatureUnit, props.timeZone], renderChart, { deep: true })
 onBeforeUnmount(() => { window.removeEventListener('resize', resize); resizeObserver?.disconnect(); chart?.dispose(); chart = null })
 </script>
 <template><div ref="host" class="trend-chart"><div v-if="!observations.length" class="empty">No recorded history for this register yet.</div></div></template>

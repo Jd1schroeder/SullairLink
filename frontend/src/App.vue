@@ -74,6 +74,25 @@ const pageInfo: Record<View, [string, string]> = {
   registers: ['Register explorer', 'Catalog reference and pilot tracking scope'],
   settings: ['Settings', 'Equipment, data collection, display, alarms, labels, data export, and software updates'],
 }
+const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+const fallbackTimeZones = [
+  'Africa/Cairo', 'Africa/Johannesburg', 'America/Anchorage', 'America/Chicago', 'America/Denver',
+  'America/Los_Angeles', 'America/New_York', 'America/Phoenix', 'America/Toronto', 'America/Vancouver',
+  'Asia/Dubai', 'Asia/Hong_Kong', 'Asia/Kolkata', 'Asia/Seoul', 'Asia/Shanghai', 'Asia/Singapore',
+  'Australia/Brisbane', 'Australia/Melbourne', 'Australia/Perth', 'Australia/Sydney', 'Europe/Amsterdam',
+  'Europe/Berlin', 'Europe/London', 'Europe/Paris', 'Pacific/Auckland', 'UTC',
+]
+const timeZoneIds = ref([...new Set([
+  'UTC', systemTimeZone,
+  ...(typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : fallbackTimeZones),
+])].sort((left, right) => left.localeCompare(right)))
+const timeZoneGroups = computed(() => {
+  const regions = [...new Set(timeZoneIds.value.filter((zone) => zone !== 'UTC').map((zone) => zone.split('/')[0]))].sort()
+  return [
+    { region: 'UTC', zones: ['UTC'] },
+    ...regions.map((region) => ({ region, zones: timeZoneIds.value.filter((zone) => zone.startsWith(`${region}/`)) })),
+  ]
+})
 const title = computed(() => pageInfo[view.value][0])
 const subtitle = computed(() => pageInfo[view.value][1])
 const updatePageVisible = computed(() => view.value === 'settings' && settingsSection.value === 'updates')
@@ -154,6 +173,10 @@ function formatTimestamp(value: unknown) {
   } catch {
     return new Intl.DateTimeFormat('en-US', options).format(date)
   }
+}
+function isValidTimeZone(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.trim()) return false
+  try { new Intl.DateTimeFormat('en-US', { timeZone: value }).format(); return true } catch { return false }
 }
 function formatNumber(raw: unknown) {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return raw ?? '—'
@@ -396,7 +419,11 @@ async function purgeAllHistory() {
     settings.value = await api<Record<string, any>>('/api/settings')
   } catch (error) { settingsMessage.value = String(error) }
 }
-function saveDisplaySettings() { localStorage.setItem('sullairlink.display', JSON.stringify(displaySettings.value)); settingsMessage.value = 'Display preferences saved on this browser.' }
+function saveDisplaySettings() {
+  if (!isValidTimeZone(displaySettings.value.timeZone)) displaySettings.value.timeZone = systemTimeZone
+  localStorage.setItem('sullairlink.display', JSON.stringify(displaySettings.value))
+  settingsMessage.value = 'Display preferences saved on this browser.'
+}
 function saveAlarmSettings() { localStorage.setItem('sullairlink.alarm', JSON.stringify(alarmSettings.value)); settingsMessage.value = 'Alarm presentation preferences saved on this browser.' }
 function applyOperatorLabels(labels: Record<string, string>) { operatorLabels.value = labels }
 async function saveOperatorLabels() {
@@ -466,7 +493,13 @@ function handleHashChange() {
 }
 
 onMounted(() => {
-  try { displaySettings.value = { ...displaySettings.value, ...JSON.parse(localStorage.getItem('sullairlink.display') || '{}') }; alarmSettings.value = { ...alarmSettings.value, ...JSON.parse(localStorage.getItem('sullairlink.alarm') || '{}') } } catch {}
+  try {
+    const savedDisplay = JSON.parse(localStorage.getItem('sullairlink.display') || '{}')
+    displaySettings.value = { ...displaySettings.value, ...savedDisplay }
+    if (!isValidTimeZone(displaySettings.value.timeZone)) displaySettings.value.timeZone = systemTimeZone
+    else if (!timeZoneIds.value.includes(displaySettings.value.timeZone)) timeZoneIds.value.push(displaySettings.value.timeZone)
+    alarmSettings.value = { ...alarmSettings.value, ...JSON.parse(localStorage.getItem('sullairlink.alarm') || '{}') }
+  } catch {}
   if (initialHash === 'delivery' || initialHash === 'updates' || initialHash === 'identity') location.hash = 'settings'
   if (initialHash === 'diagnostics') location.hash = 'overview'
   window.addEventListener('hashchange', handleHashChange)
@@ -552,7 +585,7 @@ onBeforeUnmount(() => {
             <div class="trend-summary"><span class="pill">{{ trendDisplayUnit }}</span><span class="muted">{{ history.length }} displayed samples</span></div>
           </div>
           <div v-if="historyError" class="notice" role="alert">{{ historyError }}</div>
-          <TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" />
+          <TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" :time-zone="displaySettings.timeZone" />
         </div>
         <div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div>
       </section>
@@ -629,7 +662,7 @@ onBeforeUnmount(() => {
             <div class="form-grid">
               <label>Units<select v-model="displaySettings.unitSystem"><option value="imperial">Imperial</option><option value="metric">Metric</option></select></label>
               <label>Temperature<select v-model="displaySettings.temperatureUnit"><option value="F">Fahrenheit (F)</option><option value="C">Celsius (C)</option></select></label>
-              <label>Time zone<input v-model="displaySettings.timeZone" type="text"></label>
+              <label>Time zone<select v-model="displaySettings.timeZone"><optgroup v-for="group in timeZoneGroups" :key="group.region" :label="group.region"><option v-for="zone in group.zones" :key="zone" :value="zone">{{ zone }}</option></optgroup></select></label>
               <label>Decimal precision<input v-model.number="displaySettings.precision" type="number" min="0" max="4"></label>
               <label>Stale-data threshold (seconds)<input v-model.number="displaySettings.staleSeconds" type="number" min="5" max="300"></label>
               <label>Startup page<select v-model="displaySettings.startupView"><option v-for="item in views" :key="item" :value="item">{{ pageInfo[item][0] }}</option></select></label>
