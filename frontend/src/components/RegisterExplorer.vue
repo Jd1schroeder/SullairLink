@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from '@lucide/vue'
 import type { RegisterDefinition } from '../api'
 
 const props = defineProps<{
@@ -115,7 +116,7 @@ function goToPage(nextPage: number) {
           <thead>
             <tr>
               <th v-for="column in columns" :key="column.key" :aria-sort="sortBy === column.key ? (sortDirection === 'asc' ? 'ascending' : 'descending') : undefined">
-                <button type="button" class="table-sort" :aria-label="columnSortLabel(column.key)" @click="sortByColumn(column.key)">{{ column.label }}<span v-if="sortBy === column.key" class="sort-arrow" aria-hidden="true">{{ sortDirection === 'asc' ? '↑' : '↓' }}</span></button>
+                <button type="button" class="table-sort" :aria-label="columnSortLabel(column.key)" @click="sortByColumn(column.key)">{{ column.label }}<ArrowUp v-if="sortBy === column.key && sortDirection === 'asc'" class="sort-arrow" :size="14" :stroke-width="2" aria-hidden="true" /><ArrowDown v-else-if="sortBy === column.key" class="sort-arrow" :size="14" :stroke-width="2" aria-hidden="true" /></button>
               </th>
             </tr>
           </thead>
@@ -136,14 +137,14 @@ function goToPage(nextPage: number) {
       <div class="table-pagination">
         <label class="rows-per-page">Rows per page<select v-model.number="pageSize" aria-label="Rows per page"><option :value="10">10</option><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option></select></label>
         <nav class="pagination-controls" aria-label="Register table pages">
-          <button type="button" :disabled="page <= 1" aria-label="First page" @click="goToPage(1)">« First</button>
-          <button type="button" :disabled="page <= 1" aria-label="Previous page" @click="goToPage(page - 1)">‹ Back</button>
+          <button type="button" :disabled="page <= 1" aria-label="First page" @click="goToPage(1)"><ChevronsLeft :size="15" aria-hidden="true" />First</button>
+          <button type="button" :disabled="page <= 1" aria-label="Previous page" @click="goToPage(page - 1)"><ChevronLeft :size="15" aria-hidden="true" />Back</button>
           <template v-for="(item, index) in paginationItems" :key="`${item}-${index}`">
             <span v-if="item === 'ellipsis'" class="page-ellipsis" aria-hidden="true">…</span>
             <button v-else type="button" class="page-number" :class="{ current: page === item }" :aria-label="`Page ${item}`" :aria-current="page === item ? 'page' : undefined" @click="goToPage(item)">{{ item }}</button>
           </template>
-          <button type="button" :disabled="page >= pageCount" aria-label="Next page" @click="goToPage(page + 1)">Next ›</button>
-          <button type="button" :disabled="page >= pageCount" aria-label="Last page" @click="goToPage(pageCount)">Last »</button>
+          <button type="button" :disabled="page >= pageCount" aria-label="Next page" @click="goToPage(page + 1)">Next<ChevronRight :size="15" aria-hidden="true" /></button>
+          <button type="button" :disabled="page >= pageCount" aria-label="Last page" @click="goToPage(pageCount)">Last<ChevronsRight :size="15" aria-hidden="true" /></button>
         </nav>
         <span class="pagination-summary" aria-live="polite">{{ resultStart }}–{{ resultEnd }} of {{ filteredRegisters.length }} results</span>
       </div>
