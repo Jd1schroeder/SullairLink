@@ -184,7 +184,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(reloaded.config.auth_mode, 'bearer')
             self.assertEqual(reloaded.config.http_method, 'PATCH')
             self.assertEqual(reloaded.config.bearer_token, 'secret-token')
-            self.assertEqual(reloaded.status()['configuration_source'], 'local Pi settings')
+            self.assertEqual(reloaded.status()['configuration_source'], 'local settings')
 
     def test_worker_posts_batch_and_acknowledges_queue(self):
         received = []
