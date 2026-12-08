@@ -73,3 +73,59 @@ Reviewed the Python dashboard/API, Vue client, remote delivery settings, updater
 - The updater uses fixed argument lists with `subprocess.run` and does not enable shell execution; it also checks branch, dirty state, and local commits before updating.
 - `data/delivery-secrets.json` is ignored by Git and is not tracked in the repository.
 - `git diff --check` was run; no tests, type checks, or frontend build were run.
+
+## Second-pass opportunities
+
+### SL-REL-01 — Process and counter polls share one connection timestamp and state
+
+- Severity: High for operator data quality
+- Location: `src/sullairlink/collection/collector.py:547-556`; `frontend/src/App.vue:95-108`
+- Evidence: every completed poll group overwrites the same snapshot `connected`, `time`, and `error` fields, while the UI uses those fields to report freshness and connection health for the full display. Fast process/status polls run every 30 seconds; counters run every five minutes.
+- Impact: a successful counter poll can make the UI appear connected and fresh after a failed process/status poll, even though process values remain from an older sample. A counter poll failure can conversely show the whole controller offline after a successful fast poll.
+- Recommendation: expose per-group poll timestamps, connection state, and errors; use the process/status group's sample for live metric freshness and the counter group's sample for counter freshness.
+- Confidence: High.
+- Validation criterion: simulate a successful counter poll during repeated process poll failures and confirm process metrics remain marked stale/offline, with counters reported independently.
+
+### SL-REL-02 — Collector thread can terminate on client or storage exceptions
+
+- Severity: High for long-running reliability
+- Location: `src/sullairlink/collection/collector.py:221-234, 248-267, 277-296, 533-585`
+- Evidence: `_run()` has no per-cycle exception boundary. `_client()` is called before the poll `try` blocks, and `record_poll()` / retention maintenance are called without an exception handler. An exception at any of these points exits the collector thread; `start()` does not supervise or restart it.
+- Impact: a transient client-construction, SQLite lock/disk, or retention error can stop future Modbus polling for the life of the process while the web server remains available.
+- Recommendation: contain exceptions per poll cycle, publish a separate collector/storage error, and keep the next scheduled poll running. Add a visible unhealthy state if repeated failures continue.
+- Confidence: High.
+- Validation criterion: inject a one-cycle client and database failure and confirm later polls resume and the error remains visible.
+
+### SL-REL-03 — Updater applies the Git merge before installation is known to succeed
+
+- Severity: Medium
+- Location: `src/sullairlink/web/updater.py:447-470`
+- Evidence: `git merge --ff-only origin/main` changes the checkout before `pip install .` and dashboard asset validation complete. The exception path records failure but does not roll back the checkout.
+- Impact: a dependency installation or asset validation failure can leave the on-disk checkout updated while the running service is still the old process, making the next restart or update harder to reason about.
+- Recommendation: validate the candidate commit and assets before switching, or record the previous commit and roll back safely if installation fails. Keep the current clean-tree and fast-forward checks.
+- Confidence: Medium.
+- Validation criterion: simulate pip/asset failure and confirm the running checkout remains at the previous usable revision or can be automatically restored.
+
+### SL-SEC-04 follow-up
+
+The settings save path now invokes `DeliveryConfig.configuration_error()` before persisting. Enabled malformed URLs, including URL-embedded credentials, return a validation error instead of appearing saved while the worker silently skips delivery. This follow-up is currently an uncommitted working-tree change.
+
+No tests or builds were run during this second pass. `git diff --check` completed without whitespace errors.
+
+## Implementation and verification for the second pass
+
+All four second-pass findings are addressed in the current working tree:
+
+- **SL-REL-01:** snapshots now keep separate process/status and counter poll timestamps, connection states, and controller errors. The overview health label follows process/status freshness; the counter area reports its own poll outcome. Legacy top-level snapshot health fields continue to represent process/status.
+- **SL-REL-02:** each scheduled collector cycle is exception-contained so a client, SQLite, or retention exception does not end the collector thread. The affected poll group retains a visible collection error, cleared after a successful later cycle.
+- **SL-REL-03:** the updater checks that the incoming commit contains built dashboard assets before merging. If a post-merge install step fails, it restores the prior clean revision and reinstalls it, but only if the checkout is still at the expected update commit and remains clean.
+- **SL-SEC-04 follow-up:** enabled export configuration is validated before settings or secrets are persisted.
+
+Verification completed:
+
+- `npm.cmd run typecheck` — passed.
+- `npm.cmd run build` — passed; Vite emitted the existing warning that the TrendChart chunk is larger than 500 kB.
+- `PYTHONPATH=src;.` with `.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py'` — 35 tests passed, including new regression coverage for poll-group status, collector recovery, failed-update rollback, and invalid delivery settings.
+- `git diff --check` — passed.
+
+These changes have not been committed or pushed.

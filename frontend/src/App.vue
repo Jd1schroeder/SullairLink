@@ -92,8 +92,9 @@ const {
   loadUpdateStatus, saveCheckInterval, checkForUpdates, installSoftwareUpdate,
   handleAutoInstallChange,
 } = useSoftwareUpdates(updatePageVisible)
+const processPollTime = computed(() => snapshot.value.polls?.process_status?.time ?? snapshot.value.time ?? null)
 const sampleAgeSeconds = computed(() => {
-  const sampledAt = snapshot.value.time ? new Date(snapshot.value.time).getTime() : NaN
+  const sampledAt = processPollTime.value ? new Date(processPollTime.value).getTime() : NaN
   return Number.isFinite(sampledAt) ? Math.max(0, Math.floor((liveClock.value - sampledAt) / 1000)) : null
 })
 const sampleStaleAfterSeconds = computed(() => Math.max(
@@ -102,10 +103,21 @@ const sampleStaleAfterSeconds = computed(() => Math.max(
 ))
 const connectionStatus = computed(() => {
   if (liveReadError.value) return { label: 'Dashboard data unavailable', className: 'offline' }
+  if (snapshot.value.collector?.errors?.process_status) return { label: 'Collection degraded', className: 'offline' }
   if (sampleAgeSeconds.value === null) return { label: 'Waiting for first sample', className: 'offline' }
-  if (snapshot.value.connected === false) return { label: 'Controller offline', className: 'offline' }
+  const processConnected = snapshot.value.polls?.process_status?.connected ?? snapshot.value.connected
+  if (processConnected === false) return { label: 'Controller offline', className: 'offline' }
   if (sampleAgeSeconds.value > sampleStaleAfterSeconds.value) return { label: 'Telemetry stale', className: 'offline' }
   return { label: 'Connected', className: 'ok' }
+})
+const counterPollLabel = computed(() => {
+  const poll = snapshot.value.polls?.counters
+  if (!poll?.time) return 'Waiting for first counter poll'
+  const collectionError = snapshot.value.collector?.errors?.counters
+  if (collectionError) return `Counter collection error: ${collectionError}`
+  if (poll.connected === false) return `Counter poll offline · ${formatTimestamp(poll.time)}`
+  if (poll.error) return `Counter poll error · ${formatTimestamp(poll.time)}`
+  return `Last counter poll · ${formatTimestamp(poll.time)}`
 })
 const connected = computed(() => connectionStatus.value.className === 'ok')
 const contextPoints = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'context'))
@@ -114,7 +126,7 @@ const faultValue = computed(() => snapshot.value.values?.[faultPoint.value?.pilo
 const faultActive = computed(() => faultValue.value !== undefined && faultValue.value !== null && Number(faultValue.value) !== 0)
 const faultLabel = computed(() => faultActive.value ? `Fault code ${faultValue.value}` : 'No active fault')
 const alarmItems = computed(() => [
-  ...(!connected.value && (snapshot.value.time || liveReadError.value) ? [{ severity: 'warning', title: connectionStatus.value.label, detail: liveReadError.value ? 'The dashboard could not refresh live controller data.' : sampleAgeSeconds.value === null ? 'No live values can be confirmed from the controller.' : `Last controller sample was ${sampleAgeSeconds.value} seconds ago.` }] : []),
+  ...(!connected.value && (processPollTime.value || liveReadError.value || snapshot.value.collector?.errors?.process_status) ? [{ severity: 'warning', title: connectionStatus.value.label, detail: liveReadError.value ? 'The dashboard could not refresh live controller data.' : snapshot.value.collector?.errors?.process_status ? snapshot.value.collector.errors.process_status : sampleAgeSeconds.value === null ? 'No live values can be confirmed from the controller.' : `Last process/status poll was ${sampleAgeSeconds.value} seconds ago.` }] : []),
   ...(faultActive.value ? [{ severity: 'critical', title: 'Active controller fault', detail: `Fault code ${snapshot.value.values?.fault?.value}` }] : []),
 ])
 const trendDefinitions = computed(() => catalog.value.registers.filter((x) => (x.unit || x.metric) && (historyCounts.value[x.key] || 0) > 0))
@@ -426,7 +438,7 @@ onBeforeUnmount(() => {
               <div class="muted">{{ settings.connection.compressor_model || 'Model not entered' }} | Serial {{ settings.connection.compressor_serial_number || 'Not entered' }} | STS profile</div>
             </div>
           </div>
-          <div class="muted">Last sample: {{ snapshot.time ? formatTimestamp(snapshot.time) : 'Waiting for first poll' }}</div>
+          <div class="muted">Last process/status poll: {{ processPollTime ? formatTimestamp(processPollTime) : 'Waiting for first poll' }}</div>
         </div>
         <div class="context-strip">
           <div v-for="item in contextPoints" :key="item.key"><span class="context-label">{{ item.pilot_display_label || item.description || item.key }}</span><strong :class="{ 'alarm-text': item.pilot_dashboard_key === 'fault' && faultActive }">{{ contextValue(item) }}</strong></div>
@@ -440,7 +452,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="grid cols overview-secondary-grid">
           <div class="card list">
-            <h2>Tracked usage counters</h2>
+            <h2>Tracked usage counters</h2><p class="muted" role="status">{{ counterPollLabel }}</p>
             <div v-for="item in operationCounters" :key="item.key" class="row"><span>{{ item.pilot_display_label || item.description || item.key }}</span><strong>{{ counter(item.pilot_dashboard_key || item.key) }}</strong></div>
           </div>
           <div class="card">

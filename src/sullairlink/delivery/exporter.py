@@ -210,6 +210,9 @@ class DeliveryWorker:
         """Persist dashboard settings and apply them to the running worker."""
 
         config = DeliveryConfig.from_persisted(settings, secrets)
+        configuration_error = config.configuration_error()
+        if configuration_error is not None:
+            raise ValueError(configuration_error)
         self.database.save_delivery_settings(config.persisted())
         self._write_secrets(secrets)
         with self._lock:

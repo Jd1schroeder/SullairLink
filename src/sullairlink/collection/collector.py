@@ -121,12 +121,17 @@ class PollingCollector:
         self._last_retention_purge_at = 0.0
         self._snapshot: dict[str, Any] = {
             "connected": False,
-            "time": utc_now(),
+            "time": None,
             "values": {},
             "counters": {},
+            "polls": {
+                "process_status": {"connected": False, "time": None, "error": None},
+                "counters": {"connected": False, "time": None, "error": None},
+            },
             "collector": {
                 "running": False,
                 "recording_enabled": True,
+                "errors": {},
                 "fast_interval_seconds": self.config.fast_interval_seconds,
                 "counter_interval_seconds": self.config.counter_interval_seconds,
                 "history_interval_seconds": self.config.history_interval_seconds,
@@ -225,13 +230,28 @@ class PollingCollector:
             now = time.monotonic()
             settings = self.collection_settings()
             if now >= next_fast:
-                self._collect_fast()
+                self._collect_safely("process_status", self._collect_fast)
                 next_fast = time.monotonic() + float(settings["fast_interval_seconds"])
             if now >= next_counters:
-                self._collect_counters()
+                self._collect_safely("counters", self._collect_counters)
                 next_counters = time.monotonic() + float(settings["counter_interval_seconds"])
             wait_seconds = max(0.05, min(next_fast, next_counters) - time.monotonic())
             self._stop_event.wait(wait_seconds)
+
+    def _collect_safely(self, poll_group: str, collect: Callable[[], None]) -> None:
+        """Keep one failed cycle from terminating the background collector."""
+
+        try:
+            collect()
+        except Exception as exc:
+            with self._snapshot_lock:
+                errors = self._snapshot["collector"].setdefault("errors", {})
+                errors[poll_group] = f"{type(exc).__name__}: {exc}"
+                self._snapshot["collector"]["error_at"] = utc_now()
+        else:
+            with self._snapshot_lock:
+                errors = self._snapshot["collector"].setdefault("errors", {})
+                errors.pop(poll_group, None)
 
     def _client(self):
         # Create a fresh session for each poll. Some Sullair controllers or
@@ -252,8 +272,9 @@ class PollingCollector:
         poll_error: str | None = None
         started = utc_now()
         with modbus_lock:
-            client = self._client()
+            client = None
             try:
+                client = self._client()
                 if not client.connect():
                     poll_error = "TCP connection failed"
                 else:
@@ -264,7 +285,8 @@ class PollingCollector:
             except Exception as exc:
                 poll_error = f"{type(exc).__name__}: {exc}"
             finally:
-                client.close()
+                if client is not None:
+                    client.close()
         self._record_and_update(
             poll_group="fast",
             started=started,
@@ -281,8 +303,9 @@ class PollingCollector:
         poll_error: str | None = None
         started = utc_now()
         with modbus_lock:
-            client = self._client()
+            client = None
             try:
+                client = self._client()
                 if not client.connect():
                     poll_error = "TCP connection failed"
                 else:
@@ -293,7 +316,8 @@ class PollingCollector:
             except Exception as exc:
                 poll_error = f"{type(exc).__name__}: {exc}"
             finally:
-                client.close()
+                if client is not None:
+                    client.close()
 
         run = results.get("run_hours", {}).get("raw")
         loaded = results.get("loaded_hours", {}).get("raw")
@@ -544,15 +568,22 @@ class PollingCollector:
         if self.compressor_id is None or self.catalog_version is None:
             raise RuntimeError("Collector storage has not been prepared")
         finished = utc_now()
+        poll_key = "process_status" if poll_group == "fast" else "counters"
         with self._snapshot_lock:
             recording_enabled = self._snapshot["collector"]["recording_enabled"]
             if values:
                 self._snapshot["values"].update(values)
             if counters:
                 self._snapshot["counters"].update(counters)
-            self._snapshot["connected"] = connected
-            self._snapshot["time"] = finished
-            self._snapshot["error"] = poll_error
+            self._snapshot["polls"][poll_key].update(
+                {"connected": connected, "time": finished, "error": poll_error}
+            )
+            # Preserve the original top-level fields as process/status health
+            # for clients that predate the per-group status object.
+            if poll_key == "process_status":
+                self._snapshot["connected"] = connected
+                self._snapshot["time"] = finished
+                self._snapshot["error"] = poll_error
             self._snapshot["last_poll_group"] = poll_group
         if self._history_is_due(poll_group=poll_group, connected=connected):
             if recording_enabled:

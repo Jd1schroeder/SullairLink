@@ -186,6 +186,30 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(reloaded.config.bearer_token, 'secret-token')
             self.assertEqual(reloaded.status()['configuration_source'], 'local settings')
 
+    def test_invalid_enabled_url_is_rejected_before_settings_or_secrets_are_saved(self):
+        with self.database_fixture() as directory:
+            database, _compressor_id = self.prepared_database(directory)
+            worker = DeliveryWorker(database, config=DeliveryConfig())
+
+            with self.assertRaisesRegex(ValueError, 'must not include credentials'):
+                worker.configure(
+                    {
+                        'enabled': True,
+                        'url': 'https://user:password@example.invalid/telemetry',
+                        'http_method': 'POST',
+                        'auth_mode': 'none',
+                        'api_key_header': 'X-API-Key',
+                        'timeout_seconds': 10,
+                        'interval_seconds': 30,
+                        'batch_size': 20,
+                        'verify_tls': True,
+                    },
+                    {'bearer_token': '', 'api_key': ''},
+                )
+
+            self.assertEqual(database.delivery_settings(), {})
+            self.assertFalse(worker._secret_path.exists())
+
     def test_worker_posts_batch_and_acknowledges_queue(self):
         received = []
 

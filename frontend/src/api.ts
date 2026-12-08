@@ -1,9 +1,13 @@
 export type Snapshot = {
   connected?: boolean
-  time?: string
+  time?: string | null
+  polls?: {
+    process_status?: { connected?: boolean; time?: string | null; error?: string | null }
+    counters?: { connected?: boolean; time?: string | null; error?: string | null }
+  }
   values?: Record<string, { value?: unknown; raw?: unknown; unit?: string; decoded?: { label?: string } }>
   counters?: Record<string, { formatted?: string; value?: unknown; raw?: unknown }>
-  collector?: { running?: boolean; recording_enabled?: boolean }
+  collector?: { running?: boolean; recording_enabled?: boolean; errors?: Record<string, string>; error_at?: string }
   error?: string | null
 }
 

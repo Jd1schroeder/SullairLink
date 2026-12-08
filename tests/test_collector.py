@@ -119,6 +119,41 @@ class CollectorTests(unittest.TestCase):
                 (53002, 48, 1),
             ])
 
+    def test_counter_poll_does_not_replace_process_status_health(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(directory / 'sullairlink.sqlite3')
+            collector = PollingCollector(database)
+            collector.prepare_storage()
+            collector.set_recording_enabled(False)
+
+            collector._record_and_update(
+                poll_group='fast', started='2026-12-01T00:00:00Z',
+                connected=False, poll_error='TCP connection failed', observations=[],
+            )
+            collector._record_and_update(
+                poll_group='counters', started='2026-12-01T00:05:00Z',
+                connected=True, poll_error=None, observations=[],
+            )
+
+            snapshot = collector.snapshot()
+            self.assertFalse(snapshot['connected'])
+            self.assertEqual(snapshot['error'], 'TCP connection failed')
+            self.assertFalse(snapshot['polls']['process_status']['connected'])
+            self.assertTrue(snapshot['polls']['counters']['connected'])
+            self.assertEqual(snapshot['time'], snapshot['polls']['process_status']['time'])
+
+    def test_collector_failure_is_recorded_and_later_cycle_clears_it(self):
+        collector = PollingCollector(SullairDatabase(Path('.tmp') / 'unused.sqlite3'))
+
+        def fail_once():
+            raise OSError('temporary storage failure')
+
+        collector._collect_safely('process_status', fail_once)
+        self.assertIn('temporary storage failure', collector.snapshot()['collector']['errors']['process_status'])
+
+        collector._collect_safely('process_status', lambda: None)
+        self.assertNotIn('process_status', collector.snapshot()['collector']['errors'])
+
 
 if __name__ == '__main__':
     unittest.main()

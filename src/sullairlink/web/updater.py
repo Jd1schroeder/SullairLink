@@ -367,7 +367,44 @@ class SoftwareUpdater:
             raise RuntimeError(f"{stage} failed (exit {result.returncode}).\n{detail}")
         return result.stdout.strip()
 
+    def _restore_failed_update(self, previous_commit: str, merged_commit: str) -> str | None:
+        """Restore the clean pre-update checkout after a failed install step."""
+
+        current = self._git(["rev-parse", "HEAD"])
+        status = self._git(["status", "--porcelain"])
+        if current is None or current.returncode != 0:
+            return "Could not verify the checkout before recovery."
+        if current.stdout.strip() != merged_commit:
+            return "The checkout moved during recovery; it was left untouched."
+        if status is None or status.returncode != 0 or status.stdout.strip():
+            return "The working tree changed during recovery; it was left untouched."
+
+        reset = self._git(["reset", "--hard", previous_commit], timeout=60)
+        if reset is None or reset.returncode != 0:
+            detail = "" if reset is None else (reset.stderr or reset.stdout).strip()
+            return f"Could not restore the previous source revision. {detail}".strip()
+
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "pip", "install", "."],
+                cwd=self.root,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"Previous source was restored, but its Python package could not be reinstalled: {error}"
+        if result.returncode != 0:
+            detail = "\n".join((result.stdout + "\n" + result.stderr).splitlines()[-12:]).strip()
+            return f"Previous source was restored, but its Python package could not be reinstalled. {detail}".strip()
+        return None
+
     def _run_action(self, action: str) -> None:
+        previous_commit: str | None = None
+        merged_commit: str | None = None
+        previous_installed_version = self._installed_version
+        previous_installed_at = self._installed_at
         try:
             if not (self.root / "pyproject.toml").is_file():
                 raise RuntimeError("The SullairLink project folder could not be found.")
@@ -386,6 +423,11 @@ class SoftwareUpdater:
                     "Local project files have changed. Automatic update stopped to preserve them. "
                     "Ask for help before updating."
                 )
+
+            previous_commit = self._command(
+                ["git", "rev-parse", "HEAD"], stage="Recording the current version…",
+                timeout=15, action=action,
+            )
 
             self._command(
                 ["git", "fetch", "--quiet", "origin", "main"],
@@ -445,8 +487,17 @@ class SoftwareUpdater:
                 return
 
             self._command(
+                ["git", "cat-file", "-e", "origin/main:src/sullairlink/web/dist/index.html"],
+                stage="Verifying dashboard files…", timeout=15, action=action,
+            )
+
+            self._command(
                 ["git", "merge", "--ff-only", "origin/main"],
                 stage="Downloading the latest SullairLink…", timeout=120, action=action,
+            )
+            merged_commit = self._command(
+                ["git", "rev-parse", "HEAD"], stage="Recording the downloaded version…",
+                timeout=15, action=action,
             )
             self._installed_version = self._commit_info("HEAD")
             self._installed_at = self._read_installed_at()
@@ -480,9 +531,21 @@ class SoftwareUpdater:
             if self._restart_callback:
                 self._restart_callback()
         except Exception as error:
+            recovery_error = None
+            if previous_commit and merged_commit:
+                recovery_error = self._restore_failed_update(previous_commit, merged_commit)
+                if recovery_error is None:
+                    self._installed_version = previous_installed_version
+                    self._installed_at = previous_installed_at
+            detail = str(error)
+            if previous_commit and merged_commit:
+                if recovery_error is None:
+                    detail += "\nThe previous source and Python package were restored."
+                else:
+                    detail += f"\nAutomatic recovery issue: {recovery_error}"
             self._set_status(
                 "error",
                 "Could not check GitHub for updates." if action == "check" else "Update did not finish.",
                 stage="Update stopped",
-                detail=str(error),
+                detail=detail,
             )
