@@ -100,7 +100,7 @@ async function save() {
     <h2>Configure data export</h2>
     <p class="muted">Enter the receiving API settings here. Non-secret settings and credentials are stored locally. Credential values are never returned to the browser.</p>
     <form @submit.prevent="save" @input="dirty = true">
-      <div class="delivery-option"><label class="switch"><span><strong>Enable remote export</strong><small>Queue completed telemetry locally and send it to the configured API.</small></span><input v-model="form.enabled" type="checkbox"></label></div>
+      <div class="delivery-option"><label class="switch"><span><strong>Enable remote export</strong><small>Queue completed telemetry locally and send it to the configured API.</small></span><input v-model="form.enabled" type="checkbox" role="switch"></label></div>
       <div class="form-grid">
         <label>Endpoint URL<input v-model.trim="form.url" type="url" placeholder="https://example.com/telemetry" autocomplete="off"></label>
         <label>HTTP method<select v-model="form.http_method"><option value="POST">POST (recommended)</option><option value="PUT">PUT</option><option value="PATCH">PATCH</option></select></label>
@@ -113,7 +113,7 @@ async function save() {
         <label>Batch size<input v-model.number="form.batch_size" type="number" min="1" max="20" step="1"></label>
       </div>
       <p v-if="credentialStatus" class="credential-status" role="status" aria-live="polite">{{ credentialStatus }}</p>
-      <div class="delivery-option"><label class="switch"><span><strong>Verify TLS certificates</strong><small>Validate the receiving server certificate when the endpoint uses HTTPS. Keep this enabled unless you have a specific trusted-network exception.</small></span><input v-model="form.verify_tls" type="checkbox"></label></div>
+      <div class="delivery-option"><label class="switch"><span><strong>Verify TLS certificates</strong><small>Validate the receiving server certificate when the endpoint uses HTTPS. Keep this enabled unless you have a specific trusted-network exception.</small></span><input v-model="form.verify_tls" type="checkbox" role="switch"></label></div>
       <button type="submit" :disabled="saving">{{ saving ? 'Saving…' : 'Save export settings' }}</button>
       <div v-if="message" class="notice">{{ message }}</div>
       <p class="muted">The dashboard is currently served over HTTP. Only enter credentials while connected to a trusted network.</p>

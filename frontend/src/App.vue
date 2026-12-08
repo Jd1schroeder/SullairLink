@@ -350,6 +350,15 @@ async function purgeHistory() {
     settings.value = await api<Record<string, any>>('/api/settings')
   } catch (error) { settingsMessage.value = String(error) }
 }
+async function purgeAllHistory() {
+  const confirmed = window.confirm('Permanently delete all locally recorded observations, trend rollups, poll history, alarm history, and queued exports for this compressor? Already exported remote data is unaffected. New records will be saved while Save data is enabled. This cannot be undone.')
+  if (!confirmed) return
+  try {
+    const result = await api<{ deleted: number }>('/api/database-maintenance', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'purge_all' }) })
+    settingsMessage.value = `Removed ${result.deleted} local history records and queued exports.`
+    settings.value = await api<Record<string, any>>('/api/settings')
+  } catch (error) { settingsMessage.value = String(error) }
+}
 function saveDisplaySettings() { localStorage.setItem('sullairlink.display', JSON.stringify(displaySettings.value)); settingsMessage.value = 'Display preferences saved on this browser.' }
 function saveAlarmSettings() { localStorage.setItem('sullairlink.alarm', JSON.stringify(alarmSettings.value)); settingsMessage.value = 'Alarm presentation preferences saved on this browser.' }
 function applyOperatorLabels(labels: Record<string, string>) { operatorLabels.value = labels }
@@ -523,14 +532,29 @@ onBeforeUnmount(() => {
           </div>
           <div class="card">
             <h2>Recording and history</h2><p class="muted">Recording changes local SQLite storage only; it never writes to the compressor.</p>
-            <label class="switch"><span>Save data</span><input type="checkbox" v-model="settings.collection.recording_enabled"></label>
+            <label class="switch inline-toggle"><span>Save data</span><input type="checkbox" role="switch" v-model="settings.collection.recording_enabled"></label>
             <div class="form-grid"><label>Retention period (days)<input v-model.number="settings.retention_days" type="number" min="1" max="3650"></label></div>
             <div class="kv">
               <div><small>Database path</small><strong>{{ settings.database.path || '-' }}</strong></div>
               <div><small>Database size</small><strong>{{ settings.database.size_bytes || 0 }} bytes</strong></div>
               <div><small>Recorded observations</small><strong>{{ settings.database.tables?.register_observations || 0 }}</strong></div>
             </div>
-            <button class="danger-action" @click="purgeHistory">Purge older history</button>
+            <div class="history-actions">
+              <div class="history-action-row">
+                <div class="history-action-copy">
+                  <strong>Purge older history</strong>
+                  <p class="muted">Remove records older than the retention period above.</p>
+                </div>
+                <button @click="purgeHistory">Purge older history</button>
+              </div>
+              <div class="history-action-row history-action-danger">
+                <div class="history-action-copy">
+                  <strong>Purge all local history</strong>
+                  <p class="muted">Deletes observations, trends, polls, alarms, and queued exports. Compressor identity and settings stay intact; exported data is unaffected.</p>
+                </div>
+                <button class="danger-action" @click="purgeAllHistory">Purge all local history</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -553,7 +577,7 @@ onBeforeUnmount(() => {
           <div class="card">
             <h2>Alarm behavior</h2><p class="muted">Alarm presentation preferences are local to this browser.</p>
             <div class="form-grid"><label>Communication-failure delay (seconds)<input v-model.number="alarmSettings.communicationDelaySeconds" type="number" min="0" max="300"></label></div>
-            <label class="switch"><span>Show abnormal-condition banner</span><input type="checkbox" v-model="alarmSettings.bannerEnabled"></label>
+            <label class="switch inline-toggle"><span>Show abnormal-condition banner</span><input type="checkbox" role="switch" v-model="alarmSettings.bannerEnabled"></label>
             <button @click="saveAlarmSettings">Save alarm preferences</button>
           </div>
         </div>

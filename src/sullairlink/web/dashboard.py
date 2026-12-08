@@ -398,6 +398,15 @@ def purge_history_payload(retention_days: int) -> dict:
     return {'deleted': deleted, 'retention_days': days, 'cutoff_utc': cutoff}
 
 
+def purge_all_history_payload() -> dict:
+    """Purge all local telemetry history and queued exports."""
+
+    if COLLECTOR.compressor_id is None:
+        return {'deleted': 0, 'error': 'Collector has not initialized a compressor record'}
+    deleted = DATABASE.purge_all_history(compressor_id=COLLECTOR.compressor_id)
+    return {'deleted': deleted}
+
+
 class Handler(BaseHTTPRequestHandler):
     """Serve dashboard HTML and the read-only JSON measurement endpoint."""
 
@@ -569,10 +578,14 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 payload = json.dumps({'labels': DATABASE.save_operator_labels(labels)}).encode('utf-8')
             elif parsed.path == '/api/database-maintenance':
-                if body.get('action') != 'purge':
+                action = body.get('action')
+                if action == 'purge':
+                    payload = json.dumps(purge_history_payload(body.get('retention_days', 365))).encode('utf-8')
+                elif action == 'purge_all':
+                    payload = json.dumps(purge_all_history_payload()).encode('utf-8')
+                else:
                     self.send_error(400, 'Unsupported database action')
                     return
-                payload = json.dumps(purge_history_payload(body.get('retention_days', 365))).encode('utf-8')
             else:
                 self.send_error(404, 'Not Found')
                 return

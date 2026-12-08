@@ -1139,6 +1139,35 @@ class SullairDatabase:
                 for cursor in (observation_cursor, rollup_cursor, poll_cursor)
             )
 
+    def purge_all_history(self, *, compressor_id: int) -> int:
+        """Delete all local history and queued exports for one compressor."""
+
+        with self._connect() as connection:
+            cursors = [
+                connection.execute(
+                    "DELETE FROM telemetry_outbox WHERE compressor_id=?",
+                    (compressor_id,),
+                ),
+                connection.execute(
+                    "DELETE FROM metric_rollups WHERE compressor_id=?",
+                    (compressor_id,),
+                ),
+                connection.execute(
+                    "DELETE FROM alarm_events WHERE compressor_id=?",
+                    (compressor_id,),
+                ),
+                connection.execute(
+                    "DELETE FROM register_observations WHERE compressor_id=?",
+                    (compressor_id,),
+                ),
+                connection.execute(
+                    "DELETE FROM poll_runs WHERE compressor_id=?",
+                    (compressor_id,),
+                ),
+            ]
+            connection.commit()
+            return sum(max(0, int(cursor.rowcount)) for cursor in cursors)
+
 
 __all__ = [
     "DEFAULT_DATABASE_PATH",
