@@ -295,7 +295,6 @@ h2 {
   color: var(--text);
   font-size: 14px;
 }
-.sort-direction { white-space: nowrap; }
 .table-wrap {
   overflow: auto;
   max-height: min(68vh, 760px);
@@ -318,12 +317,32 @@ h2 {
   position: sticky;
   top: 0;
   z-index: 2;
+  padding: 0;
   background: var(--surface-table-heading);
   color: var(--muted);
   font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
+.table-sort {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  padding: 11px 14px;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-weight: 650;
+  letter-spacing: inherit;
+  text-align: left;
+  text-transform: inherit;
+}
+.table-sort:hover { border-color: transparent; background: var(--surface-hover); }
+.sort-arrow { color: var(--cyan); font-size: 15px; line-height: 1; }
 .table-wrap tbody tr {
   cursor: pointer;
 }

@@ -15,24 +15,40 @@ const emit = defineEmits<{
 const search = ref('')
 const category = ref('')
 const scope = ref('all')
-const sortBy = ref<'description' | 'address' | 'category'>('description')
+type SortKey = 'key' | 'description' | 'address' | 'function' | 'unit' | 'tracking' | 'evidence'
+const sortBy = ref<SortKey>('description')
 const sortDirection = ref<'asc' | 'desc'>('asc')
 const page = ref(1)
 const pageSize = 50
 
 const categories = computed(() => [...new Set(props.registers.map((item) => item.category).filter(Boolean))].sort())
-const sortLabels = { description: 'Description', address: 'Address', category: 'Category' }
+const sortLabels: Record<SortKey, string> = {
+  key: 'Register', description: 'Description', address: 'Documented / wire address',
+  function: 'Function', unit: 'Unit', tracking: 'Pilot tracking', evidence: 'Catalog evidence',
+}
+const columns: Array<{ key: SortKey; label: string }> = [
+  { key: 'key', label: 'Register' }, { key: 'description', label: 'Description' },
+  { key: 'address', label: 'Documented / wire' }, { key: 'function', label: 'Function' },
+  { key: 'unit', label: 'Unit' }, { key: 'tracking', label: 'Pilot tracking' },
+  { key: 'evidence', label: 'Catalog evidence' },
+]
 const filteredRegisters = computed(() => props.registers.filter((item) => {
   const haystack = JSON.stringify(item).toLowerCase()
   return (!search.value || haystack.includes(search.value.toLowerCase())) &&
     (!category.value || item.category === category.value) &&
     (scope.value !== 'pilot' || !!item.pilot_tracking)
 }).sort((left, right) => {
-  const getValue = (item: RegisterDefinition) => sortBy.value === 'description'
-    ? item.description || item.key
-    : sortBy.value === 'category'
-      ? item.category || ''
-      : String(item.documented_address ?? item.address ?? '')
+  const getValue = (item: RegisterDefinition): string => {
+    switch (sortBy.value) {
+      case 'key': return item.key
+      case 'description': return item.description || item.key
+      case 'address': return String(item.documented_address ?? item.address ?? '')
+      case 'function': return String(item.function_code ?? '')
+      case 'unit': return item.unit || ''
+      case 'tracking': return trackingCadence(item)
+      case 'evidence': return item.implementation_status || 'provisional'
+    }
+  }
   return getValue(left).localeCompare(getValue(right), undefined, { numeric: true, sensitivity: 'base' }) * (sortDirection.value === 'asc' ? 1 : -1)
 }))
 const pageCount = computed(() => Math.max(1, Math.ceil(filteredRegisters.value.length / pageSize)))
@@ -49,6 +65,14 @@ function trackingCadence(item: RegisterDefinition) {
   if (item.pilot_tracking === 'process_status') return `Process/status · ${props.fastIntervalSeconds || 30} s`
   if (item.pilot_tracking === 'counter') return `Counter · ${Math.round((props.counterIntervalSeconds || 300) / 60)} min`
   return 'Not in pilot feed'
+}
+function sortByColumn(key: SortKey) {
+  if (sortBy.value === key) sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc'
+  else { sortBy.value = key; sortDirection.value = 'asc' }
+}
+function columnSortLabel(key: SortKey) {
+  const direction = sortBy.value === key && sortDirection.value === 'asc' ? 'descending' : 'ascending'
+  return `Sort by ${sortLabels[key]} ${direction}`
 }
 </script>
 
@@ -71,12 +95,6 @@ function trackingCadence(item: RegisterDefinition) {
           <option value="">All categories</option>
           <option v-for="item in categories" :key="item" :value="item">{{ item }}</option>
         </select></label>
-        <label class="table-filter">Sort by<select v-model="sortBy">
-          <option value="description">Description</option>
-          <option value="address">Address</option>
-          <option value="category">Category</option>
-        </select></label>
-        <button type="button" class="sort-direction" :aria-label="`Sort ${sortDirection === 'asc' ? 'descending' : 'ascending'}`" @click="sortDirection = sortDirection === 'asc' ? 'desc' : 'asc'">{{ sortDirection === 'asc' ? 'A–Z / low–high' : 'Z–A / high–low' }}</button>
         <button v-if="search || category || scope !== 'all'" type="button" @click="search = ''; category = ''; scope = 'all'">Clear filters</button>
         <span class="pill" aria-live="polite">{{ filteredRegisters.length }} matching definitions</span>
       </div>
@@ -84,8 +102,9 @@ function trackingCadence(item: RegisterDefinition) {
         <table>
           <thead>
             <tr>
-              <th>Register</th><th>Description</th><th>Documented / wire</th><th>Function</th>
-              <th>Unit</th><th>Pilot tracking</th><th>Catalog evidence</th>
+              <th v-for="column in columns" :key="column.key" :aria-sort="sortBy === column.key ? (sortDirection === 'asc' ? 'ascending' : 'descending') : undefined">
+                <button type="button" class="table-sort" :aria-label="columnSortLabel(column.key)" @click="sortByColumn(column.key)">{{ column.label }}<span v-if="sortBy === column.key" class="sort-arrow" aria-hidden="true">{{ sortDirection === 'asc' ? '↑' : '↓' }}</span></button>
+              </th>
             </tr>
           </thead>
           <tbody v-if="pagedRegisters.length">
