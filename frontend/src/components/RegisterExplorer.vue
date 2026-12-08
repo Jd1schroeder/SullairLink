@@ -96,10 +96,6 @@ function columnSortLabel(key: SortKey) {
           <option v-for="item in categories" :key="item" :value="item">{{ item }}</option>
         </select></label>
         <button v-if="search || category || scope !== 'all'" type="button" @click="search = ''; category = ''; scope = 'all'">Clear filters</button>
-        <div class="result-count" role="status" aria-live="polite" :aria-label="`${filteredRegisters.length.toLocaleString()} matching ${filteredRegisters.length === 1 ? 'definition' : 'definitions'}`">
-          <strong>{{ filteredRegisters.length.toLocaleString() }}</strong>
-          <span>{{ filteredRegisters.length === 1 ? 'matching definition' : 'matching definitions' }}</span>
-        </div>
       </div>
       <div class="table-wrap">
         <table>
