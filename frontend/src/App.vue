@@ -39,6 +39,7 @@ const livePreview = ref<Record<string, any> | null>(null)
 const loading = ref(false)
 const previewLoading = ref(false)
 const dataError = ref('')
+const liveReadError = ref('')
 const settings = ref<Record<string, any>>({ collection: {}, connection: {}, database: {}, limits: {} })
 const settingsLoading = ref(false)
 const settingsMessage = ref('')
@@ -54,6 +55,7 @@ const operatorLabels = ref<Record<string, string>>({
 let liveTimer: number | undefined
 let liveRequestActive = false
 const LIVE_REFRESH_MS = 5000
+const liveClock = ref(Date.now())
 let metadataLoaded = false
 let refreshActive = false
 let updatePollTimer: number | undefined
@@ -72,14 +74,29 @@ const pageInfo: Record<View, [string, string]> = {
 const title = computed(() => pageInfo[view.value][0])
 const subtitle = computed(() => pageInfo[view.value][1])
 const updatePageVisible = computed(() => view.value === 'settings' && settingsSection.value === 'updates')
-const connected = computed(() => !!snapshot.value.connected)
+const sampleAgeSeconds = computed(() => {
+  const sampledAt = snapshot.value.time ? new Date(snapshot.value.time).getTime() : NaN
+  return Number.isFinite(sampledAt) ? Math.max(0, Math.floor((liveClock.value - sampledAt) / 1000)) : null
+})
+const sampleStaleAfterSeconds = computed(() => Math.max(
+  Number(displaySettings.value.staleSeconds) || 15,
+  (Number(settings.value.collection?.fast_interval_seconds) || 30) * 2 + 10,
+))
+const connectionStatus = computed(() => {
+  if (liveReadError.value) return { label: 'Dashboard data unavailable', className: 'offline' }
+  if (sampleAgeSeconds.value === null) return { label: 'Waiting for first sample', className: 'offline' }
+  if (snapshot.value.connected === false) return { label: 'Controller offline', className: 'offline' }
+  if (sampleAgeSeconds.value > sampleStaleAfterSeconds.value) return { label: 'Telemetry stale', className: 'offline' }
+  return { label: 'Connected', className: 'ok' }
+})
+const connected = computed(() => connectionStatus.value.className === 'ok')
 const contextPoints = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'context'))
 const faultPoint = computed(() => contextPoints.value.find((item) => item.pilot_dashboard_key === 'fault'))
 const faultValue = computed(() => snapshot.value.values?.[faultPoint.value?.pilot_dashboard_key || 'fault']?.value)
 const faultActive = computed(() => faultValue.value !== undefined && faultValue.value !== null && Number(faultValue.value) !== 0)
 const faultLabel = computed(() => faultActive.value ? `Fault code ${faultValue.value}` : 'No active fault')
 const alarmItems = computed(() => [
-  ...(!connected.value ? [{ severity: 'warning', title: 'Communication unavailable', detail: 'No live values can be confirmed from the controller.' }] : []),
+  ...(!connected.value && (snapshot.value.time || liveReadError.value) ? [{ severity: 'warning', title: connectionStatus.value.label, detail: liveReadError.value ? 'The dashboard could not refresh live controller data.' : sampleAgeSeconds.value === null ? 'No live values can be confirmed from the controller.' : `Last controller sample was ${sampleAgeSeconds.value} seconds ago.` }] : []),
   ...(faultActive.value ? [{ severity: 'critical', title: 'Active controller fault', detail: `Fault code ${snapshot.value.values?.fault?.value}` }] : []),
 ])
 const trendDefinitions = computed(() => catalog.value.registers.filter((x) => (x.unit || x.metric) && (historyCounts.value[x.key] || 0) > 0))
@@ -166,6 +183,8 @@ async function refresh() {
     const snapshotPromise = api<Snapshot>('/api/read')
     const deliveryPromise = api<DeliveryStatus>('/api/delivery')
     snapshot.value = await snapshotPromise
+    liveClock.value = Date.now()
+    liveReadError.value = ''
     delivery.value = await deliveryPromise
     if (!metadataLoaded) {
       const [catalogResult, available, settingsResult, labels] = await Promise.all([
@@ -300,16 +319,19 @@ async function refreshLiveSnapshot() {
   if (liveRequestActive) return
   liveRequestActive = true
   try {
-    const [nextSnapshot, nextDelivery] = await Promise.all([
+    const [snapshotResult, deliveryResult] = await Promise.allSettled([
       api<Snapshot>('/api/read'),
       api<DeliveryStatus>('/api/delivery'),
     ])
+    if (snapshotResult.status === 'rejected') throw snapshotResult.reason
+    const nextSnapshot = snapshotResult.value
     snapshot.value = nextSnapshot
-    delivery.value = nextDelivery
+    liveClock.value = Date.now()
+    liveReadError.value = ''
+    if (deliveryResult.status === 'fulfilled') delivery.value = deliveryResult.value
   } catch (error) {
-    // Keep the last values visible during a transient poll failure. The next
-    // successful snapshot will update the connection status and timestamp.
-    if (!snapshot.value.time) dataError.value = String(error)
+    // Keep the last values visible, but make the failed refresh explicit.
+    liveReadError.value = String(error)
   } finally {
     liveRequestActive = false
   }
@@ -440,7 +462,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="shell">
     <aside class="side"><div class="brand-lockup"><img class="brand-logo" :src="logoUrl" alt=""><div><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div></div></div><nav><a v-for="item in views" :key="item" :class="{ active: view === item }" :href="`#${item}`">{{ pageInfo[item][0] }}</a></nav><div class="side-foot"><small>Last sample</small><br><span>{{ formatTimestamp(snapshot.time || '') || 'No data yet' }}</span></div></aside>
-    <main class="main"><header class="top"><div><div class="eyebrow">Sullair compressor</div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="top-actions"><span class="pill" :class="connected ? 'ok' : 'offline'">{{ connected ? 'Connected' : 'Communication offline' }}</span><button @click="refresh">{{ loading ? 'Refreshing…' : 'Refresh' }}</button></div></header>
+    <main class="main"><header class="top"><div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="top-actions"><span class="pill" :class="connectionStatus.className" role="status" aria-live="polite">{{ connectionStatus.label }}<template v-if="sampleAgeSeconds !== null && !liveReadError"> · {{ sampleAgeSeconds < 60 ? `${sampleAgeSeconds}s ago` : `${Math.floor(sampleAgeSeconds / 60)}m ago` }}</template></span><button type="button" @click="refresh" :disabled="loading" aria-label="Refresh dashboard data">{{ loading ? 'Refreshing…' : 'Refresh' }}</button></div></header>
       <div v-if="dataError" class="notice">{{ dataError }}</div>
       <div v-if="alarmItems.length" class="alarm-banner" role="status"><div><strong>{{ alarmItems.length }} abnormal condition{{ alarmItems.length === 1 ? '' : 's' }}</strong><span>{{ alarmItems[0].title }} · {{ alarmItems[0].detail }}</span></div><button class="alarm-link" @click="setView('alarms')">Open alarm summary</button></div>
       <RegisterExplorer

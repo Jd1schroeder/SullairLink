@@ -72,7 +72,7 @@ function trackingCadence(item: RegisterDefinition) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in pagedRegisters" :key="item.key" @click="emit('select', item)">
+            <tr v-for="item in pagedRegisters" :key="item.key" tabindex="0" :aria-label="`Open read-only preview for ${item.description || item.key}`" @click="emit('select', item)" @keydown.enter.prevent="emit('select', item)" @keydown.space.prevent="emit('select', item)">
               <td><strong>{{ item.key }}</strong></td>
               <td>{{ item.description }}</td>
               <td>{{ item.documented_address ?? item.address ?? '—' }} / {{ item.wire_address ?? '—' }}</td>
