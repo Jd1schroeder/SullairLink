@@ -34,6 +34,7 @@ const checkIntervalSaving = ref(false)
 const history = ref<Observation[]>([])
 const historyCounts = ref<Record<string, number>>({})
 const historyError = ref('')
+const historyLoading = ref(false)
 const selected = ref<RegisterDefinition | null>(null)
 const livePreview = ref<Record<string, any> | null>(null)
 const loading = ref(false)
@@ -58,6 +59,7 @@ const LIVE_REFRESH_MS = 5000
 const liveClock = ref(Date.now())
 let metadataLoaded = false
 let refreshActive = false
+let historyRequestId = 0
 let updatePollTimer: number | undefined
 let updateStatusRefreshTimer: number | undefined
 let reloadAfterUpdate = false
@@ -102,6 +104,17 @@ const alarmItems = computed(() => [
 const trendDefinitions = computed(() => catalog.value.registers.filter((x) => (x.unit || x.metric) && (historyCounts.value[x.key] || 0) > 0))
 const trendKey = ref('')
 const trendDefinition = computed(() => trendDefinitions.value.find((x) => x.key === trendKey.value))
+const trendDisplayUnit = computed(() => {
+  const unit = (trendDefinition.value?.unit || '').trim()
+  return ['degf', 'degc'].includes(unit.toLowerCase()) ? `\u00b0${displaySettings.value.temperatureUnit}` : unit || 'Unit not specified'
+})
+const historyCoverage = computed(() => {
+  const times = history.value.map((item) => new Date(item.captured_at_utc).getTime()).filter(Number.isFinite)
+  if (!times.length) return 'No timestamp coverage available'
+  const earliest = Math.min(...times)
+  const latest = Math.max(...times)
+  return `${formatTimestamp(new Date(earliest).toISOString())} to ${formatTimestamp(new Date(latest).toISOString())}`
+})
 const liveMetrics = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'metric'))
 const operationCounters = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'counter'))
 const deliveryState = computed(() => {
@@ -393,9 +406,22 @@ async function saveOperatorLabels() {
   } catch (error) { settingsMessage.value = String(error) }
 }
 async function loadHistory() {
-  if (!trendKey.value) return
-  try { const result = await api<{ observations: Observation[]; error?: string }>(`/api/history?key=${encodeURIComponent(trendKey.value)}`); history.value = result.observations || []; historyError.value = result.error || '' }
-  catch (error) { history.value = []; historyError.value = String(error) }
+  const requestId = ++historyRequestId
+  if (!trendKey.value) { history.value = []; historyError.value = ''; historyLoading.value = false; return }
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    const result = await api<{ observations: Observation[]; error?: string }>(`/api/history?key=${encodeURIComponent(trendKey.value)}`)
+    if (requestId !== historyRequestId) return
+    history.value = result.observations || []
+    historyError.value = result.error || ''
+  } catch (error) {
+    if (requestId !== historyRequestId) return
+    history.value = []
+    historyError.value = String(error)
+  } finally {
+    if (requestId === historyRequestId) historyLoading.value = false
+  }
 }
 async function toggleLogging(enabled: boolean) { snapshot.value = await api<Snapshot>('/api/logging', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }) }
 async function openRegister(item: RegisterDefinition) { selected.value = item; livePreview.value = null; previewLoading.value = true; try { livePreview.value = await api<Record<string, any>>(`/api/register-preview?key=${encodeURIComponent(item.key)}`) } finally { previewLoading.value = false } }
@@ -513,7 +539,22 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
-      <section v-else-if="view === 'trends'"><div v-if="trendDefinitions.length" class="toolbar"><select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ item.description || item.key }} ({{ historyCounts[item.key] }} samples)</option></select><button @click="loadHistory">Load history</button></div><div v-if="trendDefinitions.length" class="card"><div class="section-head"><h2>{{ trendDefinition?.description || 'Trend' }}</h2><span class="muted">{{ history.length }} samples</span></div><div v-if="historyError" class="notice">{{ historyError }}</div><TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" /></div><div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div></section>
+      <section v-else-if="view === 'trends'">
+        <div v-if="trendDefinitions.length" class="toolbar trend-toolbar">
+          <label class="trend-select-label">Trend metric<select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ item.description || item.key }}</option></select></label>
+          <button type="button" @click="loadHistory" :disabled="historyLoading">{{ historyLoading ? 'Loading history…' : 'Refresh history' }}</button>
+          <span class="pill" aria-live="polite">{{ historyCounts[trendKey] || 0 }} available samples</span>
+        </div>
+        <div v-if="trendDefinitions.length" class="card trend-card">
+          <div class="section-head trend-section-head">
+            <div><h2>{{ trendDefinition?.description || 'Trend' }}</h2><p class="muted">Loaded range: {{ historyCoverage }}</p></div>
+            <div class="trend-summary"><span class="pill">{{ trendDisplayUnit }}</span><span class="muted">{{ history.length }} displayed samples</span></div>
+          </div>
+          <div v-if="historyError" class="notice" role="alert">{{ historyError }}</div>
+          <TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" />
+        </div>
+        <div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div>
+      </section>
       <section v-else-if="view === 'settings'">
         <nav class="settings-tabs" aria-label="Settings sections">
           <button v-for="item in settingsSections" :key="item.key" type="button" :aria-current="settingsSection === item.key ? 'page' : undefined" :class="{ active: settingsSection === item.key }" @click="openSettingsSection(item.key)">{{ item.label }}</button>
