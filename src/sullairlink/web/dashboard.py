@@ -54,6 +54,7 @@ if not FRONTEND_INDEX.is_file():
     raise RuntimeError('Built Vue dashboard is missing; run npm.cmd run build in frontend.')
 APP_HTML = FRONTEND_INDEX.read_text(encoding='utf-8')
 FRONTEND_DIST = FRONTEND_INDEX.parent
+MAX_REQUEST_BODY_BYTES = 1_048_576
 
 
 def frontend_asset(path):
@@ -392,6 +393,23 @@ class Handler(BaseHTTPRequestHandler):
     """Serve dashboard HTML and the read-only JSON measurement endpoint."""
 
     protocol_version = 'HTTP/1.1'
+    server_version = 'SullairLink'
+    sys_version = ''
+
+    def end_headers(self) -> None:
+        """Apply browser-side protections to API, asset, and error responses."""
+
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+        self.send_header(
+            'Content-Security-Policy',
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+        )
+        super().end_headers()
 
     def _send_payload(
         self,
@@ -492,14 +510,37 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             parsed = urlparse(self.path)
+            if not self._is_same_origin_request():
+                self.send_error(403, 'Cross-origin requests are not allowed.')
+                return
+            if self.headers.get_content_type() != 'application/json':
+                self.send_error(415, 'Requests must use application/json.')
+                return
             if parsed.path == '/api/update' and not self._is_local_update_request():
                 self.send_error(403, 'Software updates can only be started from the Pi itself.')
                 return
-            if parsed.path == '/api/update' and self.headers.get_content_type() != 'application/json':
-                self.send_error(415, 'Software update requests must use application/json.')
+            if self.headers.get('Transfer-Encoding'):
+                self.send_error(400, 'Transfer-Encoding is not supported.')
+                self.close_connection = True
                 return
-            length = int(self.headers.get('Content-Length', '0'))
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                self.send_error(400, 'Invalid Content-Length.')
+                self.close_connection = True
+                return
+            if length < 0:
+                self.send_error(400, 'Invalid Content-Length.')
+                self.close_connection = True
+                return
+            if length > MAX_REQUEST_BODY_BYTES:
+                self.send_error(413, 'Request body is too large.')
+                self.close_connection = True
+                return
             body = json.loads(self.rfile.read(length) or b'{}')
+            if not isinstance(body, dict):
+                self.send_error(400, 'JSON request body must be an object.')
+                return
             if parsed.path == '/api/update':
                 if 'auto_install_enabled' in body:
                     enabled = body.get('auto_install_enabled')
@@ -587,6 +628,37 @@ class Handler(BaseHTTPRequestHandler):
         if not origin:
             return True
         return urlparse(origin).hostname in {'127.0.0.1', 'localhost', '::1'}
+
+    def _is_same_origin_request(self) -> bool:
+        """Reject browser cross-site writes while allowing non-browser clients."""
+
+        fetch_site = self.headers.get('Sec-Fetch-Site', '').strip().lower()
+        if fetch_site in {'cross-site', 'none'}:
+            return False
+        origin = self.headers.get('Origin')
+        if origin is None:
+            return True
+        try:
+            origin_parts = urlparse(origin)
+            request_host = urlparse(f'//{self.headers.get("Host", "")}')
+            if (
+                origin_parts.scheme not in {'http', 'https'}
+                or not origin_parts.hostname
+                or not request_host.hostname
+                or origin_parts.path not in {'', '/'}
+                or origin_parts.query
+                or origin_parts.fragment
+            ):
+                return False
+            default_port = 443 if origin_parts.scheme == 'https' else 80
+            origin_port = origin_parts.port or default_port
+            request_port = request_host.port or default_port
+            return (
+                origin_parts.hostname.casefold() == request_host.hostname.casefold()
+                and origin_port == request_port
+            )
+        except ValueError:
+            return False
 
     def _is_loopback_client(self) -> bool:
         try:

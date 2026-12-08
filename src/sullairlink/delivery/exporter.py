@@ -128,9 +128,20 @@ class DeliveryConfig:
             return None
         if not self.url:
             return "Export is enabled but SULLAIRLINK_EXPORT_URL is empty"
-        parts = urlsplit(self.url)
-        if parts.scheme not in {"http", "https"} or not parts.netloc:
+        try:
+            parts = urlsplit(self.url)
+            hostname = parts.hostname
+            # Credentials belong in the configured auth header, not in a URL
+            # that may appear in diagnostics, logs, or browser-visible status.
+            _ = parts.port  # Validate the port even though delivery does not use it here.
+        except ValueError:
+            return "Export URL is malformed"
+        if parts.scheme not in {"http", "https"} or not hostname:
             return "Export URL must be an absolute http:// or https:// URL"
+        if parts.username is not None or parts.password is not None:
+            return "Export URL must not include credentials; use an authentication header"
+        if any(ord(character) < 32 for character in self.url):
+            return "Export URL must not contain control characters"
         if self.auth_mode == "bearer" and not self.bearer_token:
             return "Bearer authentication is selected but its token is empty"
         if self.auth_mode == "api_key" and not self.api_key:
@@ -140,10 +151,19 @@ class DeliveryConfig:
     def public(self) -> dict[str, Any]:
         """Return safe configuration metadata for the dashboard."""
 
-        parts = urlsplit(self.url)
         safe_url = ""
-        if parts.scheme and parts.netloc:
-            safe_url = f"{parts.scheme}://{parts.netloc}{parts.path}"
+        try:
+            parts = urlsplit(self.url)
+            hostname = parts.hostname
+            port = parts.port
+        except ValueError:
+            parts = urlsplit("")
+            hostname = None
+            port = None
+        if parts.scheme and hostname:
+            display_host = f"[{hostname}]" if ":" in hostname else hostname
+            authority = f"{display_host}:{port}" if port is not None else display_host
+            safe_url = f"{parts.scheme}://{authority}{parts.path}"
         return {
             "enabled": self.enabled,
             "url": safe_url,
