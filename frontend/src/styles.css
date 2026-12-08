@@ -273,6 +273,9 @@ h2 {
   align-items: center;
   margin: 12px 0;
 }
+.register-filter-toolbar {
+  align-items: flex-end;
+}
 .toolbar input,
 .toolbar select {
   background: var(--panel);

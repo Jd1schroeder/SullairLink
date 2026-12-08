@@ -99,7 +99,7 @@ function goToPage(nextPage: number) {
           <p class="muted">The full catalog is a reference. Pilot telemetry scope is declared in the collector and shown here from that selection.</p>
         </div>
       </div>
-      <div class="toolbar">
+      <div class="toolbar register-filter-toolbar">
         <label class="table-filter">Search<input v-model="search" type="search" placeholder="Name, address, metric" aria-label="Search compressor registers"></label>
         <label class="table-filter">Scope<select v-model="scope">
           <option value="all">All catalog entries</option>
