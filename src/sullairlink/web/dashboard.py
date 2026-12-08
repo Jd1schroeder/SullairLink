@@ -11,7 +11,6 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
-import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -22,6 +21,7 @@ from sullairlink.collection.collector import (
     PollingCollector,
     modbus_lock as read_lock,
 )
+from sullairlink.core.config import AppConfig
 from sullairlink.delivery import DeliveryWorker
 from sullairlink.registers.catalog import (
     ALL_REGISTERS,
@@ -32,39 +32,20 @@ from sullairlink.registers.catalog import (
 from sullairlink.storage.database import SullairDatabase
 from sullairlink.web.updater import SoftwareUpdater
 
-def _env_int(name: str, default: int) -> int:
-    value = os.environ.get(name)
-    return default if value is None else int(value)
-
-
-# Sullair I/O module J19, previously confirmed reachable over Modbus TCP.
-# Defaults preserve the original local Windows behavior; deployment can set
-# these without changing the application source or controller configuration.
-COMPRESSOR_IP = os.environ.get('SULLAIRLINK_COMPRESSOR_IP', '169.254.1.3')
-MODBUS_PORT = _env_int('SULLAIRLINK_MODBUS_PORT', 502)
-DEVICE_ID = _env_int('SULLAIRLINK_DEVICE_ID', 1)
-COMPRESSOR_NAME = os.environ.get('SULLAIRLINK_COMPRESSOR_NAME', 'Sullair SN5509V')
-COMPRESSOR_MODEL = os.environ.get('SULLAIRLINK_COMPRESSOR_MODEL', 'SN5509V 75 AC')
-COMPRESSOR_SERIAL_NUMBER = os.environ.get('SULLAIRLINK_COMPRESSOR_SERIAL_NUMBER', '202202090013')
-WEB_HOST = os.environ.get('SULLAIRLINK_WEB_HOST', '127.0.0.1')
-WEB_PORT = _env_int('SULLAIRLINK_WEB_PORT', 8765)
-POLL_SECONDS = _env_int('SULLAIRLINK_POLL_SECONDS', 30)
-
-DATABASE = SullairDatabase(
-    os.environ.get('SULLAIRLINK_DATABASE', 'data/sullairlink.sqlite3')
-)
+CONFIG = AppConfig.from_environment()
+DATABASE = SullairDatabase(CONFIG.database_path)
 DELIVERY = DeliveryWorker(DATABASE)
 SOFTWARE_UPDATER = SoftwareUpdater()
 COLLECTOR = PollingCollector(
     DATABASE,
     config=CollectorConfig(
-        host=COMPRESSOR_IP,
-        port=MODBUS_PORT,
-        device_id=DEVICE_ID,
-        compressor_name=COMPRESSOR_NAME,
-        compressor_model=COMPRESSOR_MODEL,
-        compressor_serial_number=COMPRESSOR_SERIAL_NUMBER,
-        fast_interval_seconds=POLL_SECONDS,
+        host=CONFIG.compressor_ip,
+        port=CONFIG.modbus_port,
+        device_id=CONFIG.device_id,
+        compressor_name=CONFIG.compressor_name,
+        compressor_model=CONFIG.compressor_model,
+        compressor_serial_number=CONFIG.compressor_serial_number,
+        fast_interval_seconds=CONFIG.poll_seconds,
     ),
     export_enqueue=DELIVERY.enqueue_poll,
 )
@@ -173,8 +154,8 @@ def register_preview_payload(identifier):
     }
     with read_lock:
         client = ModbusTcpClient(
-            host=COMPRESSOR_IP,
-            port=MODBUS_PORT,
+            host=CONFIG.compressor_ip,
+            port=CONFIG.modbus_port,
             timeout=2,
             retries=0,
         )
@@ -187,13 +168,13 @@ def register_preview_payload(identifier):
                 response = client.read_input_registers(
                     address=definition.wire_address,
                     count=definition.width,
-                    device_id=DEVICE_ID,
+                    device_id=CONFIG.device_id,
                 )
             else:
                 response = client.read_holding_registers(
                     address=definition.wire_address,
                     count=definition.width,
-                    device_id=DEVICE_ID,
+                    device_id=CONFIG.device_id,
                 )
             if response.isError():
                 output['error'] = str(response)
@@ -246,9 +227,9 @@ def configured_compressor_identity() -> dict[str, Any]:
     if COLLECTOR.compressor_id is None:
         return {
             'id': None,
-            'name': COMPRESSOR_NAME,
-            'model': COMPRESSOR_MODEL,
-            'serial_number': COMPRESSOR_SERIAL_NUMBER,
+            'name': CONFIG.compressor_name,
+            'model': CONFIG.compressor_model,
+            'serial_number': CONFIG.compressor_serial_number,
         }
     return DATABASE.compressor_identity(COLLECTOR.compressor_id)
 
@@ -288,9 +269,9 @@ def diagnostics_payload():
         'catalog': catalog_summary(),
         'delivery': DELIVERY.status(),
         'connection': {
-            'host': COMPRESSOR_IP,
-            'port': MODBUS_PORT,
-            'device_id': DEVICE_ID,
+            'host': CONFIG.compressor_ip,
+            'port': CONFIG.modbus_port,
+            'device_id': CONFIG.device_id,
             'compressor_name': identity['name'],
             'compressor_model': identity['model'],
             'compressor_serial_number': identity['serial_number'],
@@ -354,9 +335,9 @@ def settings_payload():
     return {
         'collection': COLLECTOR.collection_settings(),
         'connection': {
-            'host': COMPRESSOR_IP,
-            'port': MODBUS_PORT,
-            'device_id': DEVICE_ID,
+            'host': CONFIG.compressor_ip,
+            'port': CONFIG.modbus_port,
+            'device_id': CONFIG.device_id,
             'mode': 'read-only Modbus TCP',
             'compressor_name': identity['name'],
             'compressor_model': identity['model'],
@@ -616,14 +597,14 @@ class Handler(BaseHTTPRequestHandler):
 
 def run() -> None:
     """Start the local dashboard and background collector."""
-    print(f'SullairLink dashboard: http://{WEB_HOST}:{WEB_PORT}', flush=True)
-    print(f'Read-only Modbus TCP: {COMPRESSOR_IP}:{MODBUS_PORT} (device {DEVICE_ID})', flush=True)
+    print(f'SullairLink dashboard: http://{CONFIG.web_host}:{CONFIG.web_port}', flush=True)
+    print(f'Read-only Modbus TCP: {CONFIG.compressor_ip}:{CONFIG.modbus_port} (device {CONFIG.device_id})', flush=True)
     print(f'SQLite history: {DATABASE.path}', flush=True)
     print('Press Ctrl+C to stop.', flush=True)
     COLLECTOR.start()
     DELIVERY.load_persisted()
     DELIVERY.start()
-    server = ThreadingHTTPServer((WEB_HOST, WEB_PORT), Handler)
+    server = ThreadingHTTPServer((CONFIG.web_host, CONFIG.web_port), Handler)
     SOFTWARE_UPDATER.set_restart_callback(server.shutdown)
     try:
         server.serve_forever()
