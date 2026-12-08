@@ -445,9 +445,9 @@ onBeforeUnmount(() => {
         <div class="card status-card">
           <div class="section-head">
             <div>
-              <div class="eyebrow">Single-compressor pilot</div>
-              <h2>{{ settings.connection.compressor_model || 'Not set' }}</h2>
-              <div class="muted">Serial {{ settings.connection.compressor_serial_number || 'Not entered' }} | STS profile</div>
+              <div class="eyebrow">Compressor identity</div>
+              <h2>{{ settings.connection.compressor_name || 'Not set' }}</h2>
+              <div class="muted">{{ settings.connection.compressor_model || 'Model not entered' }} | Serial {{ settings.connection.compressor_serial_number || 'Not entered' }} | STS profile</div>
             </div>
           </div>
           <div class="muted">Last sample: {{ snapshot.time ? formatTimestamp(snapshot.time) : 'Waiting for first poll' }}</div>
