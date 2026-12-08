@@ -358,6 +358,65 @@ h2 {
   color: var(--muted);
   text-align: center !important;
 }
+.table-pagination {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.rows-per-page {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.rows-per-page select {
+  min-width: 68px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.pagination-controls button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 6px 9px;
+  background: var(--panel);
+  white-space: nowrap;
+}
+.pagination-controls .page-number { padding-inline: 8px; }
+.pagination-controls button.current {
+  border-color: var(--cyan);
+  background: var(--cyan);
+  color: var(--color-on-status);
+  font-weight: 700;
+}
+.pagination-controls button.current:hover { border-color: var(--cyan); }
+.page-ellipsis {
+  min-width: 25px;
+  color: var(--muted);
+  text-align: center;
+}
+.pagination-summary {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.table-help { margin: 8px 0 0; font-size: 12px; }
 .tag {
   display: inline-block;
   border: 1px solid var(--border-tag);
@@ -718,6 +777,10 @@ section[v-if="view === 'alarms'"] .section-head .pill {
   .section-head { grid-template-columns: minmax(0, 1fr); }
   .section-head .pill { grid-column: 1; grid-row: auto; }
   .alarm-banner { align-items: flex-start; flex-direction: column; }
+  .table-pagination { grid-template-columns: 1fr auto; }
+  .pagination-controls { grid-column: 1 / -1; grid-row: 1; justify-content: flex-start; flex-wrap: wrap; }
+  .rows-per-page { grid-column: 1; grid-row: 2; }
+  .pagination-summary { grid-column: 2; grid-row: 2; }
 }
 .settings-grid > .card:last-child .kv {
   grid-template-columns: repeat(2, minmax(0, 1fr));
