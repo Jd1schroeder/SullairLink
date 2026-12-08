@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleAlert, TriangleAlert, X } from '@lucide/vue'
-import { api, type Catalog, type DeliveryStatus, type Observation, type RegisterDefinition, type Snapshot, type SoftwareUpdateStatus } from './api'
+import { api, type Catalog, type DeliveryStatus, type Observation, type RegisterDefinition, type Snapshot } from './api'
 import logoUrl from './assets/sullairlink_logo.png'
 import OperatorTerminology from './components/OperatorTerminology.vue'
 import DeliverySettings from './components/DeliverySettings.vue'
 import RegisterExplorer from './components/RegisterExplorer.vue'
+import { useSoftwareUpdates } from './composables/useSoftwareUpdates'
 
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
@@ -26,12 +27,6 @@ const view = ref<View>(initialHash === 'delivery' || initialHash === 'updates' |
 const snapshot = ref<Snapshot>({})
 const catalog = ref<Catalog>({ registers: [] })
 const delivery = ref<DeliveryStatus>({})
-const updateStatus = ref<SoftwareUpdateStatus>({ state: 'idle' })
-const autoInstallSaving = ref(false)
-const updatePreferenceMessage = ref('')
-const checkIntervalInput = ref(15)
-const checkIntervalDirty = ref(false)
-const checkIntervalSaving = ref(false)
 const history = ref<Observation[]>([])
 const historyCounts = ref<Record<string, number>>({})
 const historyError = ref('')
@@ -61,11 +56,6 @@ const liveClock = ref(Date.now())
 let metadataLoaded = false
 let refreshActive = false
 let historyRequestId = 0
-let updatePollTimer: number | undefined
-let updateStatusRefreshTimer: number | undefined
-let reloadAfterUpdate = false
-
-const updateBusy = computed(() => ['checking', 'updating', 'restarting'].includes(updateStatus.value.state || ''))
 
 const pageInfo: Record<View, [string, string]> = {
   overview: ['Overview', 'Live operating condition and recent activity'],
@@ -96,6 +86,12 @@ const timeZoneGroups = computed(() => {
 const title = computed(() => pageInfo[view.value][0])
 const subtitle = computed(() => pageInfo[view.value][1])
 const updatePageVisible = computed(() => view.value === 'settings' && settingsSection.value === 'updates')
+const {
+  updateStatus, updateBusy, autoInstallSaving, updatePreferenceMessage,
+  checkIntervalInput, checkIntervalDirty, checkIntervalSaving,
+  loadUpdateStatus, saveCheckInterval, checkForUpdates, installSoftwareUpdate,
+  handleAutoInstallChange,
+} = useSoftwareUpdates(updatePageVisible)
 const sampleAgeSeconds = computed(() => {
   const sampledAt = snapshot.value.time ? new Date(snapshot.value.time).getTime() : NaN
   return Number.isFinite(sampledAt) ? Math.max(0, Math.floor((liveClock.value - sampledAt) / 1000)) : null
@@ -145,20 +141,17 @@ const deliveryState = computed(() => {
   return { label: 'Ready', className: 'ok' }
 })
 
-function setView(next: View) {
+function setView(next: View, refreshVisibleUpdates = true) {
+  const updatePageWasVisible = updatePageVisible.value
   view.value = next
   location.hash = next
   if (next === 'trends' && !history.value.length) loadHistory()
-  if (next === 'settings' && settingsSection.value === 'updates') {
-    loadUpdateStatus()
-    startUpdateStatusRefresh()
-  } else {
-    stopUpdateStatusRefresh()
-  }
+  if (refreshVisibleUpdates && updatePageWasVisible && next === 'settings' && updatePageVisible.value) void loadUpdateStatus()
 }
 function openSettingsSection(section: SettingsSection) {
+  const updatePageWasVisible = updatePageVisible.value
   settingsSection.value = section
-  setView('settings')
+  setView('settings', section === 'updates' && updatePageWasVisible)
 }
 function formatTimestamp(value: unknown) {
   if (typeof value !== 'string' || !value) return value ?? '—'
@@ -244,109 +237,6 @@ async function refresh() {
     if (!trendKey.value) trendKey.value = ['package_discharge_pressure', 'sump_pressure', 'package_current', 'package_power'].find((key) => trendDefinitions.value.some((x) => x.key === key)) || trendDefinitions.value[0]?.key || ''
     if (view.value === 'trends') await loadHistory()
   } catch (error) { dataError.value = String(error) } finally { loading.value = false; refreshActive = false }
-}
-async function loadUpdateStatus() {
-  try {
-    updateStatus.value = await api<SoftwareUpdateStatus>('/api/update')
-    if (!checkIntervalDirty.value) checkIntervalInput.value = updateStatus.value.check_interval_minutes || 15
-    if (updateBusy.value) startUpdatePolling()
-  } catch (error) {
-    updateStatus.value = { state: 'error', supported: false, message: String(error) }
-  }
-}
-async function saveCheckInterval() {
-  const minutes = checkIntervalInput.value
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
-    updatePreferenceMessage.value = 'Enter a whole number from 1 to 1440 minutes.'
-    return
-  }
-  checkIntervalSaving.value = true
-  updatePreferenceMessage.value = ''
-  try {
-    updateStatus.value = await api<SoftwareUpdateStatus>('/api/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ check_interval_minutes: minutes }),
-    })
-    checkIntervalInput.value = updateStatus.value.check_interval_minutes || minutes
-    checkIntervalDirty.value = false
-    updatePreferenceMessage.value = `Update check interval saved: every ${checkIntervalInput.value} minute${checkIntervalInput.value === 1 ? '' : 's'}.`
-  } catch (error) {
-    updatePreferenceMessage.value = `Could not save update interval: ${String(error)}`
-  } finally {
-    checkIntervalSaving.value = false
-  }
-}
-function startUpdateStatusRefresh() {
-  if (updateStatusRefreshTimer !== undefined) return
-  updateStatusRefreshTimer = window.setInterval(() => {
-    if (updatePageVisible.value && !updateBusy.value) void loadUpdateStatus()
-  }, 60_000)
-}
-function stopUpdateStatusRefresh() {
-  if (updateStatusRefreshTimer !== undefined) window.clearInterval(updateStatusRefreshTimer)
-  updateStatusRefreshTimer = undefined
-}
-function startUpdatePolling() {
-  if (updatePollTimer !== undefined) return
-  updatePollTimer = window.setInterval(async () => {
-    try {
-      updateStatus.value = await api<SoftwareUpdateStatus>('/api/update')
-      if (reloadAfterUpdate && updateStatus.value.state === 'complete') {
-        reloadAfterUpdate = false
-        window.setTimeout(() => window.location.reload(), 500)
-        return
-      }
-      if (reloadAfterUpdate && updateStatus.value.state === 'error') reloadAfterUpdate = false
-      if (!updateBusy.value && updatePollTimer !== undefined) {
-        window.clearInterval(updatePollTimer)
-        updatePollTimer = undefined
-      }
-    } catch {
-      // Keep the last progress message visible while systemd restarts the service.
-    }
-  }, 1500)
-}
-async function requestSoftwareUpdate(action: 'check' | 'install') {
-  updateStatus.value = { ...updateStatus.value, state: action === 'check' ? 'checking' : 'updating', message: action === 'check' ? 'Checking GitHub for updates…' : 'Preparing installation…', detail: '' }
-  try {
-    updateStatus.value = await api<SoftwareUpdateStatus>('/api/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action }),
-    })
-    reloadAfterUpdate = action === 'install' && ['updating', 'restarting'].includes(updateStatus.value.state || '')
-    if (updateBusy.value) startUpdatePolling()
-  } catch (error) {
-    updateStatus.value = { ...updateStatus.value, state: 'error', message: action === 'check' ? 'Could not check for updates.' : 'Could not start update.', detail: String(error) }
-  }
-}
-function checkForUpdates() { return requestSoftwareUpdate('check') }
-function installSoftwareUpdate() {
-  if (!window.confirm('Install this version and restart SullairLink? Live monitoring will pause briefly. This update does not write to the compressor.')) return
-  return requestSoftwareUpdate('install')
-}
-async function handleAutoInstallChange(event: Event) {
-  const input = event.target as HTMLInputElement
-  const enabled = input.checked
-  if (enabled && !window.confirm('Enable automatic installation? When a check finds an update, SullairLink will install it and restart. Live monitoring will pause briefly. No commands will be sent to the compressor.')) {
-    input.checked = !!updateStatus.value.auto_install_enabled
-    return
-  }
-  autoInstallSaving.value = true
-  updatePreferenceMessage.value = ''
-  try {
-    updateStatus.value = await api<SoftwareUpdateStatus>('/api/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ auto_install_enabled: enabled }),
-    })
-    updatePreferenceMessage.value = enabled ? 'Automatic installation is enabled.' : 'Automatic installation is disabled.'
-  } catch (error) {
-    updatePreferenceMessage.value = `Could not save automatic installation preference: ${String(error)}`
-  } finally {
-    autoInstallSaving.value = false
-  }
 }
 function formatCommitDate(value?: string) {
   if (!value) return 'Date unavailable'
@@ -469,26 +359,18 @@ function handleHashChange() {
     return
   }
   if (requested === 'delivery' || requested === 'updates') {
+    const updatePageWasVisible = updatePageVisible.value
     settingsSection.value = requested
     view.value = 'settings'
     location.hash = 'settings'
-    if (requested === 'updates') {
-      loadUpdateStatus()
-      startUpdateStatusRefresh()
-    } else {
-      stopUpdateStatusRefresh()
-    }
+    if (requested === 'updates' && updatePageWasVisible) void loadUpdateStatus()
     return
   }
   const next = requested as View
   if (views.includes(next)) {
+    const updatePageWasVisible = updatePageVisible.value
     view.value = next
-    if (next === 'settings' && updatePageVisible.value) {
-      loadUpdateStatus()
-      startUpdateStatusRefresh()
-    } else {
-      stopUpdateStatusRefresh()
-    }
+    if (updatePageWasVisible && next === 'settings' && updatePageVisible.value) void loadUpdateStatus()
   }
 }
 
@@ -504,18 +386,12 @@ onMounted(() => {
   if (initialHash === 'diagnostics') location.hash = 'overview'
   window.addEventListener('hashchange', handleHashChange)
   refresh()
-  if (updatePageVisible.value) {
-    loadUpdateStatus()
-    startUpdateStatusRefresh()
-  }
   liveTimer = window.setInterval(refreshLiveSnapshot, LIVE_REFRESH_MS)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('hashchange', handleHashChange)
   if (liveTimer !== undefined) window.clearInterval(liveTimer)
-  if (updatePollTimer !== undefined) window.clearInterval(updatePollTimer)
-  stopUpdateStatusRefresh()
 })
 </script>
 

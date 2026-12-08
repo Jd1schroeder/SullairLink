@@ -48,6 +48,9 @@ cd ..
 ## Project layout
 
 - `src/sullairlink/` — application package
+- `frontend/src/` — Vue dashboard source; `components/` contains UI components,
+  and `composables/` contains state and lifecycle logic with a distinct
+  responsibility
 - `tests/` — automated tests
 - `tools/` — register scans and diagnostics
 - `docs/` — architecture and register documentation
