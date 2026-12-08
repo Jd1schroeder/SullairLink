@@ -199,8 +199,16 @@ function label(key: string, fallback: string) { return operatorLabels.value[key]
 function counter(key: string) {
   const item = snapshot.value.counters?.[key]
   if (!item) return '—'
-  if (typeof item.raw === 'number' && Number.isFinite(item.raw)) {
-    return item.raw >= 60 ? `${(item.raw / 60).toFixed(1)} h` : `${item.raw} min`
+  const definition = catalog.value.registers.find((register) => register.pilot_dashboard_key === key)
+  if (definition?.unit?.toLowerCase() === 'minutes' && typeof item.raw === 'number' && Number.isFinite(item.raw)) {
+    if (item.raw < 60) return `${item.raw} min`
+    const selectedPrecision = Number(displaySettings.value.precision)
+    const precision = Number.isFinite(selectedPrecision) ? Math.max(0, Math.min(4, Math.trunc(selectedPrecision))) : 2
+    const hours = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: precision,
+      maximumFractionDigits: precision,
+    }).format(item.raw / 60)
+    return `${hours} h`
   }
   return item.formatted ?? item.value ?? '—'
 }
