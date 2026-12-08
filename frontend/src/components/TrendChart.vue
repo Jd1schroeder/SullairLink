@@ -37,7 +37,7 @@ function renderChart() {
   chart.setOption({
     animation: false,
     backgroundColor: '#edf0f1',
-    grid: { left: 62, right: 24, top: 24, bottom: 70, containLabel: true },
+    grid: { left: 62, right: 24, top: 40, bottom: 70, containLabel: true },
     tooltip: { trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: '#778187', width: 1 } }, backgroundColor: '#f5f6f6', borderColor: '#aeb8bd', borderWidth: 1, textStyle: { color: '#252b2e' }, valueFormatter: (value: unknown) => `${Number(value).toFixed(2)}${unit ? ` ${unit}` : ''}` },
     xAxis: { type: 'time', boundaryGap: false, axisLine: { lineStyle: { color: '#778187' } }, axisTick: { lineStyle: { color: '#778187' } }, axisLabel: { color: '#5e696e', hideOverlap: true }, splitLine: { show: false } },
     yAxis: { type: 'value', scale: true, name: unit || '', nameTextStyle: { color: '#5e696e' }, axisLine: { show: true, lineStyle: { color: '#778187' } }, axisLabel: { color: '#5e696e' }, splitLine: { lineStyle: { color: '#d6dcde' } } },

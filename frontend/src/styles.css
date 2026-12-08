@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --bg: #d9dddf;
   --panel: #f5f6f6;
   --raised: #e8ebec;
@@ -70,10 +70,15 @@ button:disabled {
 }
 .shell {
   display: grid;
-  grid-template-columns: 230px 1fr;
-  min-height: 100vh;
+  grid-template-columns: 230px minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 .side {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
   padding: 24px 16px;
   border-right: 1px solid var(--border-strong);
   background: var(--surface-sidebar);
@@ -124,8 +129,11 @@ button:disabled {
   background: var(--green);
 }
 .main {
+  height: 100%;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 28px clamp(20px, 4vw, 54px);
-  max-width: 1500px;
   width: 100%;
 }
 .top {
@@ -408,8 +416,13 @@ pre {
 @media (max-width: 800px) {
   .shell {
     display: block;
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
   }
   .side {
+    height: auto;
+    overflow: visible;
     border-right: 0;
     border-bottom: 1px solid var(--line);
     padding: 14px;
@@ -425,6 +438,8 @@ pre {
     white-space: nowrap;
   }
   .main {
+    height: auto;
+    overflow: visible;
     padding: 20px;
   }
   .top {
