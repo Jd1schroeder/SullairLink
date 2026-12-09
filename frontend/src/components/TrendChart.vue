@@ -54,7 +54,11 @@ function renderChart() {
   if (!host.value.clientWidth || !host.value.clientHeight) return
   chart ??= echarts.init(host.value, undefined, { renderer: 'svg' })
   const unit = displayedUnit()
-  const data = props.observations.filter((item) => item.decoded_numeric !== null && item.decoded_numeric !== undefined).slice().reverse().map((item) => [item.captured_at_utc, displayedValue(item.decoded_numeric)])
+  const data = props.observations
+    .filter((item) => item.status === 'gap' || (item.decoded_numeric !== null && item.decoded_numeric !== undefined))
+    .slice()
+    .sort((left, right) => left.captured_at_utc.localeCompare(right.captured_at_utc))
+    .map((item) => [item.captured_at_utc, item.status === 'gap' ? null : displayedValue(item.decoded_numeric)])
   chart.setOption({
     animation: false,
     backgroundColor: '#edf0f1',

@@ -1193,6 +1193,39 @@ class SullairDatabase:
             rows = connection.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
+    def history_offline_intervals(
+        self,
+        *,
+        compressor_id: int,
+        register_key: str,
+        start_utc: str,
+        end_utc: str,
+    ) -> list[dict[str, str]]:
+        """Return offline poll windows for poll groups that record this point."""
+
+        query = """
+            SELECT p.started_at_utc, p.finished_at_utc, p.poll_group
+            FROM poll_runs p
+            WHERE p.compressor_id=?
+              AND p.connection_state='offline'
+              AND p.started_at_utc < ?
+              AND p.finished_at_utc >= ?
+              AND p.poll_group IN (
+                  SELECT DISTINCT source_poll.poll_group
+                  FROM register_observations o
+                  JOIN poll_runs source_poll ON source_poll.id=o.poll_run_id
+                  JOIN register_definitions d ON d.id=o.register_definition_id
+                  WHERE o.compressor_id=? AND d.register_key=?
+              )
+            ORDER BY p.started_at_utc, p.finished_at_utc
+            LIMIT 5000
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                query, (compressor_id, end_utc, start_utc, compressor_id, register_key)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def history_counts(self, *, compressor_id: int) -> dict[str, int]:
         """Return numeric observation counts by register for trend selection."""
 

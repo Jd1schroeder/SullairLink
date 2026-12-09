@@ -38,7 +38,13 @@ and the UI reports the effective bucket width and represented reading count.
 This keeps older history reachable without returning only the latest rows.
 It is still a lossy overview: averages can hide within-bucket extrema, so use
 raw history for detailed analysis and do not interpret bucket averages as
-instantaneous readings.
+instantaneous readings. Trend lines break at recorded offline polls for the
+selected register's poll group and at gaps longer than `max(2.5 × configured
+history interval, 2 × bucket width)`. Shorter timing jitter stays connected.
+Breaks are null chart points; values are never interpolated across missing
+data. Offline poll cause is available only while its poll record remains in
+the configured local history retention window; gaps still break based on
+timestamps after detailed poll records age out.
 
 The live dashboard includes a `Database logging` toggle. Turning it off keeps
 Modbus polling and configured remote export active but skips local poll-run

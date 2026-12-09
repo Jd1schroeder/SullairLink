@@ -47,6 +47,8 @@ export type Observation = {
   sample_count?: number
   source_point_count?: number
   bucket_seconds?: number
+  gap_reason?: 'offline_poll' | 'sampling_gap'
+  gap_seconds?: number
 }
 export type HistoryPayload = {
   register_key?: string | null
@@ -56,6 +58,9 @@ export type HistoryPayload = {
   represented_sample_count?: number
   resolution_seconds?: number | null
   downsampled?: boolean
+  expected_interval_seconds?: number
+  gap_threshold_seconds?: number
+  offline_intervals?: { started_at_utc: string; finished_at_utc: string; poll_group: string }[]
   error?: string
 }
 export type DeliveryStatus = {

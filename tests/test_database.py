@@ -360,6 +360,47 @@ class DatabaseTests(unittest.TestCase):
                     end_utc="2020-01-01T00:00:00Z",
                 )
 
+    def test_offline_history_returns_only_poll_groups_used_by_the_register(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="fast",
+                source="test",
+                connection_state="connected",
+                observations=[RegisterObservation(
+                    register_key="package_discharge_pressure",
+                    decoded_numeric=100.0,
+                    captured_at_utc="2020-01-01T00:00:00Z",
+                )],
+                started_at_utc="2020-01-01T00:00:00Z",
+                finished_at_utc="2020-01-01T00:00:01Z",
+            )
+            for group in ("fast", "counters"):
+                database.record_poll(
+                    compressor_id=compressor_id,
+                    catalog_version=version,
+                    poll_group=group,
+                    source="test",
+                    connection_state="offline",
+                    observations=[],
+                    started_at_utc="2020-01-01T00:01:00Z",
+                    finished_at_utc="2020-01-01T00:01:01Z",
+                )
+
+            intervals = database.history_offline_intervals(
+                compressor_id=compressor_id,
+                register_key="package_discharge_pressure",
+                start_utc="2020-01-01T00:00:30Z",
+                end_utc="2020-01-01T00:02:00Z",
+            )
+            self.assertEqual(len(intervals), 1)
+            self.assertEqual(intervals[0]["poll_group"], "fast")
+
     def test_schema_has_wal_and_foreign_keys(self):
         with self.database_fixture() as directory:
             path = Path(directory) / "sullairlink.sqlite3"

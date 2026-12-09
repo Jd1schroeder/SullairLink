@@ -35,6 +35,7 @@ const historyRange = ref<{ start_utc: string; end_utc: string } | null>(null)
 const historyResolutionSeconds = ref<number | null>(null)
 const historyRepresentedSamples = ref(0)
 const historyDownsampled = ref(false)
+const historyGapThresholdSeconds = ref<number | null>(null)
 const selected = ref<RegisterDefinition | null>(null)
 const livePreview = ref<Record<string, any> | null>(null)
 const loading = ref(false)
@@ -401,6 +402,7 @@ async function loadHistory() {
     historyResolutionSeconds.value = result.resolution_seconds ?? null
     historyRepresentedSamples.value = result.represented_sample_count || 0
     historyDownsampled.value = Boolean(result.downsampled)
+    historyGapThresholdSeconds.value = result.gap_threshold_seconds ?? null
   } catch (error) {
     if (requestId !== historyRequestId) return
     history.value = []
@@ -409,6 +411,7 @@ async function loadHistory() {
     historyResolutionSeconds.value = null
     historyRepresentedSamples.value = 0
     historyDownsampled.value = false
+    historyGapThresholdSeconds.value = null
   } finally {
     if (requestId === historyRequestId) historyLoading.value = false
   }
@@ -535,6 +538,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="historyError" class="notice" role="alert">{{ historyError }}</div>
           <TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" :time-zone="displaySettings.timeZone" />
+          <p class="muted trend-gap-note">Line breaks mark offline polls or gaps longer than {{ historyGapThresholdSeconds ? `${formatDuration(historyGapThresholdSeconds)} (${(historyGapThresholdSeconds / 60).toFixed(1)} minutes)` : 'the expected interval' }}. No values are interpolated.</p>
         </div>
         <div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div>
       </section>

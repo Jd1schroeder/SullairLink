@@ -6,10 +6,46 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import sullairlink.web.dashboard as dashboard
-from sullairlink.web.dashboard import APP_HTML, FRONTEND_DIST, Handler, frontend_asset
+from sullairlink.web.dashboard import (
+    APP_HTML,
+    FRONTEND_DIST,
+    Handler,
+    _add_history_gap_markers,
+    frontend_asset,
+)
 
 
 class DashboardUiTests(unittest.TestCase):
+    def test_trend_gap_markers_keep_jitter_connected_and_break_long_gaps(self):
+        readings = [
+            {"captured_at_utc": "2026-12-01T00:00:00Z", "decoded_numeric": 1.0},
+            {"captured_at_utc": "2026-12-01T00:00:35Z", "decoded_numeric": 2.0},
+            {"captured_at_utc": "2026-12-01T00:05:00Z", "decoded_numeric": 3.0},
+        ]
+        result = _add_history_gap_markers(
+            readings, [], gap_threshold_seconds=75,
+        )
+        markers = [row for row in result if row.get("status") == "gap"]
+        self.assertEqual(len(markers), 1)
+        self.assertEqual(markers[0]["gap_reason"], "sampling_gap")
+        self.assertAlmostEqual(markers[0]["gap_seconds"], 265)
+
+    def test_trend_gap_markers_identify_offline_poll_windows(self):
+        readings = [
+            {"captured_at_utc": "2026-12-01T00:00:00Z", "decoded_numeric": 1.0},
+            {"captured_at_utc": "2026-12-01T00:00:35Z", "decoded_numeric": 2.0},
+        ]
+        intervals = [{
+            "started_at_utc": "2026-12-01T00:00:10Z",
+            "finished_at_utc": "2026-12-01T00:00:20Z",
+        }]
+        result = _add_history_gap_markers(
+            readings, intervals, gap_threshold_seconds=75,
+        )
+        markers = [row for row in result if row.get("status") == "gap"]
+        self.assertEqual(len(markers), 1)
+        self.assertEqual(markers[0]["gap_reason"], "offline_poll")
+
     def test_server_requires_the_built_pilot_dashboard(self):
         self.assertIn('/assets/', APP_HTML)
         self.assertNotIn('dashboard_html', APP_HTML)

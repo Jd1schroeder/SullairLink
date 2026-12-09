@@ -61,12 +61,12 @@ passed. Frontend typecheck and production build passed.
 ### 2. Trends bridge missing samples and outages
 
 **Priority:** High  
-**Status:** Open  
-**Evidence:** `src/sullairlink/storage/database.py`
-(`history_observations` returns numeric values); `frontend/src/components/TrendChart.vue`
-(`renderChart` maps returned rows to chart points). Offline polls have no
-numeric observations, and the trend series does not insert explicit gap
-markers. `connectNulls: false` cannot break a line when no null point exists.
+**Status:** Complete
+**Evidence:** `SullairDatabase.history_offline_intervals` returns offline poll
+windows for the selected register's polling group;
+`dashboard._add_history_gap_markers` inserts null points for outages and long
+sampling gaps; `TrendChart.vue` preserves these points in the ECharts series
+with `connectNulls: false`.
 
 **Impact:** A plotted line can imply continuous process behavior across an
 offline period or a long sampling gap, although no measurements exist for
@@ -74,16 +74,24 @@ that interval.
 
 **Acceptance criteria:**
 
-- [ ] The trend data path preserves enough poll/quality/timestamp information
+- [x] The trend data path preserves enough poll/quality/timestamp information
       to identify missing intervals and communication outages.
-- [ ] The chart visibly breaks the line at outages and gaps exceeding a
+- [x] The chart visibly breaks the line at outages and gaps exceeding a
       documented threshold based on the effective sampling interval.
-- [ ] Short, expected sampling jitter does not create misleading breaks; the
+- [x] Short, expected sampling jitter does not create misleading breaks; the
       threshold behavior is explicit and tested.
-- [ ] Tests verify that a long gap produces a visible discontinuity and that
+- [x] Tests verify that a long gap produces a visible discontinuity and that
       valid adjacent samples remain connected.
 
-**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+**Completion evidence:** The history response includes offline poll windows
+for the polling group(s) that record the selected register. It inserts a null
+chart point between adjacent readings when an offline window overlaps them or
+when their elapsed time exceeds `max(2.5 × configured history interval, 2 ×
+bucket resolution)`. Expected jitter below the threshold remains connected.
+The UI states this rule and that no values are interpolated. `tests/test_database.py`
+checks register-specific offline poll selection; `tests/test_dashboard_ui.py`
+covers short jitter, long gaps, and offline-window discontinuities. Full Python
+suite: 43 tests passed. Frontend typecheck and production build passed.
 
 ### 3. Rollup trends hide extrema and imply point timestamps
 

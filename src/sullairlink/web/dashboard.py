@@ -198,6 +198,44 @@ def register_preview_payload(identifier):
             client.close()
 
 
+def _add_history_gap_markers(observations, offline_intervals, *, gap_threshold_seconds):
+    """Add null chart points where a line would otherwise span missing data."""
+
+    if len(observations) < 2:
+        return list(observations)
+
+    def parse_time(value):
+        return datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+
+    points = sorted(observations, key=lambda row: row['captured_at_utc'])
+    intervals = [
+        (parse_time(row['started_at_utc']), parse_time(row['finished_at_utc']))
+        for row in offline_intervals
+    ]
+    result = []
+    for previous, current in zip(points, points[1:]):
+        result.append(previous)
+        previous_time = parse_time(previous['captured_at_utc'])
+        current_time = parse_time(current['captured_at_utc'])
+        gap_seconds = (current_time - previous_time).total_seconds()
+        overlapping_outage = any(
+            outage_start < current_time and outage_end > previous_time
+            for outage_start, outage_end in intervals
+        )
+        if gap_seconds > gap_threshold_seconds or overlapping_outage:
+            midpoint = previous_time + (current_time - previous_time) / 2
+            result.append({
+                'captured_at_utc': midpoint.isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+                'decoded_numeric': None,
+                'status': 'gap',
+                'source': 'gap_marker',
+                'gap_reason': 'offline_poll' if overlapping_outage else 'sampling_gap',
+                'gap_seconds': gap_seconds,
+            })
+    result.append(points[-1])
+    return result
+
+
 def history_payload(register_key=None, start_utc=None, end_utc=None):
     """Return bounded, time-bucketed SQLite history for a trend range."""
 
@@ -218,19 +256,44 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         start_utc=start_utc,
         end_utc=end_utc,
     )
+    expected_interval_seconds = float(
+        COLLECTOR.collection_settings()['history_interval_seconds']
+    )
+    resolution_seconds = (
+        int(observations[0]['bucket_seconds']) if observations else None
+    )
+    gap_threshold_seconds = max(
+        expected_interval_seconds * 2.5,
+        (resolution_seconds or 0) * 2,
+    )
+    offline_intervals = (
+        DATABASE.history_offline_intervals(
+            compressor_id=COLLECTOR.compressor_id,
+            register_key=register_key,
+            start_utc=start_utc,
+            end_utc=end_utc,
+        )
+        if register_key else []
+    )
     represented_sample_count = sum(
         int(observation.get('sample_count', 1))
         for observation in observations
     )
+    chart_observations = _add_history_gap_markers(
+        observations,
+        offline_intervals,
+        gap_threshold_seconds=gap_threshold_seconds,
+    )
     return {
         'register_key': register_key,
-        'observations': observations,
+        'observations': chart_observations,
         'range': {'start_utc': start_utc, 'end_utc': end_utc},
-        'point_count': len(observations),
+        'point_count': len(chart_observations),
         'represented_sample_count': represented_sample_count,
-        'resolution_seconds': (
-            int(observations[0]['bucket_seconds']) if observations else None
-        ),
+        'resolution_seconds': resolution_seconds,
+        'expected_interval_seconds': expected_interval_seconds,
+        'gap_threshold_seconds': gap_threshold_seconds,
+        'offline_intervals': offline_intervals,
         'downsampled': any(
             int(observation.get('source_point_count', 1)) > 1
             or int(observation.get('sample_count', 1)) > 1
