@@ -29,7 +29,7 @@ from sullairlink.registers.catalog import (
     catalog_summary,
     get_register,
 )
-from sullairlink.storage.database import SullairDatabase
+from sullairlink.storage.database import SullairDatabase, normalize_utc_timestamp
 from sullairlink.web.updater import SoftwareUpdater
 
 CONFIG = AppConfig.from_environment()
@@ -209,13 +209,13 @@ def _add_history_gap_markers(
     def parse_time(value):
         return datetime.fromisoformat(str(value).replace('Z', '+00:00'))
 
-    points = sorted(observations, key=lambda row: row['captured_at_utc'])
+    points = sorted(observations, key=lambda row: parse_time(row['captured_at_utc']))
     intervals = [
         (parse_time(row['started_at_utc']), parse_time(row['finished_at_utc']))
         for row in offline_intervals
     ]
     counter_events = sorted(
-        counter_events, key=lambda row: row['captured_at_utc']
+        counter_events, key=lambda row: parse_time(row['captured_at_utc'])
     )
     event_index = 0
     result = []
@@ -248,7 +248,7 @@ def _add_history_gap_markers(
         if gap_seconds > gap_threshold_seconds or overlapping_outage:
             midpoint = previous_time + (current_time - previous_time) / 2
             result.append({
-                'captured_at_utc': midpoint.isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+                'captured_at_utc': normalize_utc_timestamp(midpoint),
                 'decoded_numeric': None,
                 'status': 'gap',
                 'source': 'gap_marker',
@@ -262,13 +262,19 @@ def _add_history_gap_markers(
 def history_payload(register_key=None, start_utc=None, end_utc=None):
     """Return bounded, time-bucketed SQLite history for a trend range."""
 
+    if (start_utc is None) != (end_utc is None):
+        raise ValueError('Both start_utc and end_utc are required for history')
+
     if start_utc is None and end_utc is None:
         end = datetime.now(timezone.utc)
-        start_utc = (end - timedelta(
+        start_utc = normalize_utc_timestamp(end - timedelta(
             days=int(COLLECTOR.collection_settings()['history_retention_days'])
-        )).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-        end_utc = end.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        ))
+        end_utc = normalize_utc_timestamp(end)
 
+    if start_utc is not None and end_utc is not None:
+        start_utc = normalize_utc_timestamp(start_utc, field_name='start_utc')
+        end_utc = normalize_utc_timestamp(end_utc, field_name='end_utc')
     if COLLECTOR.compressor_id is None:
         return {'register_key': register_key, 'observations': [],
                 'error': 'Collector has not initialized a compressor record'}
@@ -353,12 +359,14 @@ def discrete_history_payload(start_utc=None, end_utc=None, *, limit=5000):
 
     if start_utc is None and end_utc is None:
         end = datetime.now(timezone.utc)
-        start_utc = (end - timedelta(
+        start_utc = normalize_utc_timestamp(end - timedelta(
             days=int(COLLECTOR.collection_settings()['history_retention_days'])
-        )).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-        end_utc = end.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        ))
+        end_utc = normalize_utc_timestamp(end)
     if start_utc is None or end_utc is None:
         raise ValueError('Both start and end are required for discrete history')
+    start_utc = normalize_utc_timestamp(start_utc, field_name='start_utc')
+    end_utc = normalize_utc_timestamp(end_utc, field_name='end_utc')
     if COLLECTOR.compressor_id is None:
         return {'events': [], 'error': 'Collector has not initialized a compressor record'}
 

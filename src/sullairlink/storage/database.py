@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any, Generator, Iterable
 
@@ -34,33 +35,80 @@ SCHEMA_VERSION = 8
 def utc_now() -> str:
     """Return an ISO-8601 UTC timestamp suitable for SQLite text storage."""
 
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace(
-        "+00:00", "Z"
-    )
+    return _format_utc_timestamp(datetime.now(timezone.utc))
+
+
+def _format_utc_timestamp(value: datetime) -> str:
+    """Serialize an aware datetime as fixed-width UTC ISO-8601 text."""
+
+    return value.astimezone(timezone.utc).isoformat(
+        timespec="microseconds"
+    ).replace("+00:00", "Z")
 
 
 def _timestamp(value: datetime | str | None) -> str:
     if value is None:
         return utc_now()
     if isinstance(value, datetime):
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace(
-            "+00:00", "Z"
-        )
-    return value
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timestamp datetime must include a UTC offset")
+        parsed = value
+    elif isinstance(value, str):
+        parsed = _parse_utc_timestamp(value, field_name="timestamp")
+    else:
+        raise ValueError("timestamp must be an offset-aware datetime or ISO-8601 string")
+    return _format_utc_timestamp(parsed)
+
+
+def normalize_utc_timestamp(
+    value: datetime | str | None, *, field_name: str = "timestamp"
+) -> str:
+    """Validate an input timestamp and return canonical UTC ISO-8601 text."""
+
+    try:
+        return _timestamp(value)
+    except ValueError as exc:
+        if field_name == "timestamp":
+            raise
+        raise ValueError(str(exc).replace("timestamp", field_name, 1)) from exc
 
 
 def _parse_utc_timestamp(value: str, *, field_name: str) -> datetime:
-    """Parse an offset-aware ISO timestamp and normalize it to UTC."""
+    """Parse an offset-aware ISO timestamp and normalize it to UTC.
 
+    Naive strings are rejected rather than assumed to be local time or UTC.
+    Precision beyond Python's microsecond resolution is rejected, not rounded.
+    """
+
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty ISO-8601 timestamp")
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    time_text = text.split("T", 1)[1] if "T" in text else text.split("t", 1)[-1]
+    fraction = re.search(r"[.,](\d+)", time_text)
+    if fraction is not None and len(fraction.group(1)) > 6:
+        raise ValueError(f"{field_name} supports at most six fractional digits")
     try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text)
     except ValueError as exc:
         raise ValueError(f"{field_name} must be an ISO-8601 timestamp") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"{field_name} must include a UTC offset")
     return parsed.astimezone(timezone.utc)
+
+
+def _timestamp_microseconds(value: str | None) -> int | None:
+    """Return a precise UTC sort key for SQLite, including legacy offsets."""
+
+    if value is None:
+        return None
+    try:
+        parsed = _parse_utc_timestamp(value, field_name="stored timestamp")
+    except (TypeError, ValueError):
+        return None
+    delta = parsed - datetime(1970, 1, 1, tzinfo=timezone.utc)
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
 def _counter_sample_value(
@@ -412,6 +460,7 @@ class SullairDatabase:
         connection = sqlite3.connect(self.path, timeout=10)
         connection.row_factory = sqlite3.Row
         try:
+            connection.create_function("utc_timestamp_us", 1, _timestamp_microseconds, deterministic=True)
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA busy_timeout = 10000")
             yield connection
@@ -478,7 +527,7 @@ class SullairDatabase:
             JOIN poll_runs p ON p.id=o.poll_run_id
             JOIN register_definitions d ON d.id=o.register_definition_id
             WHERE d.decoder IN ('mode_code', 'state_code', 'sts_state_code', 'fault_code')
-            ORDER BY o.captured_at_utc, o.id
+            ORDER BY utc_timestamp_us(o.captured_at_utc), o.id
             """
         )
         previous_by_register: dict[tuple[int, str], dict[str, Any]] = {}
@@ -895,8 +944,8 @@ class SullairDatabase:
                         FROM register_observations
                         WHERE compressor_id=? AND register_definition_id=?
                           AND status='ok' AND decoded_numeric IS NOT NULL
-                          AND captured_at_utc<=?
-                        ORDER BY captured_at_utc DESC,id DESC LIMIT 1""",
+                          AND utc_timestamp_us(captured_at_utc)<=utc_timestamp_us(?)
+                        ORDER BY utc_timestamp_us(captured_at_utc) DESC,id DESC LIMIT 1""",
                     (
                         compressor_id,
                         int(metadata["id"]),
@@ -1091,8 +1140,8 @@ class SullairDatabase:
         latest_event = connection.execute(
             """SELECT event_type FROM counter_events
                 WHERE compressor_id=? AND register_definition_id=?
-                  AND captured_at_utc<=?
-                ORDER BY captured_at_utc DESC,id DESC LIMIT 1""",
+                  AND utc_timestamp_us(captured_at_utc)<=utc_timestamp_us(?)
+                ORDER BY utc_timestamp_us(captured_at_utc) DESC,id DESC LIMIT 1""",
             (compressor_id, register_definition_id, captured_at_utc),
         ).fetchone()
         common_details: dict[str, Any] = {
@@ -1242,6 +1291,7 @@ class SullairDatabase:
         a restart can safely resume without losing source data or double-counting.
         """
 
+        before_utc = normalize_utc_timestamp(before_utc, field_name="before_utc")
         bucket_seconds = max(60, min(int(bucket_seconds), 86_400))
         limit = max(1, min(int(limit), 1000))
         candidate_scan_limit = min(100_000, max(limit * 500, limit))
@@ -1252,12 +1302,12 @@ class SullairDatabase:
                     SELECT register_definition_id, {bucket_expr} AS bucket_start_utc
                     FROM register_observations
                     WHERE compressor_id=? AND decoded_numeric IS NOT NULL
-                      AND rollup_complete=0 AND captured_at_utc < ?
+                      AND rollup_complete=0 AND utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?)
                       AND register_definition_id NOT IN (
                         SELECT id FROM register_definitions
                         WHERE category='minute_meters_and_counters'
                       )
-                      AND julianday({bucket_expr}) + (? / 86400.0) <= julianday(?)
+                      AND utc_timestamp_us({bucket_expr}) + (? * 1000000) <= utc_timestamp_us(?)
                       AND NOT EXISTS (
                         SELECT 1 FROM metric_rollups r
                         WHERE r.compressor_id=register_observations.compressor_id
@@ -1265,7 +1315,7 @@ class SullairDatabase:
                           AND r.bucket_start_utc={bucket_expr}
                           AND r.bucket_seconds=?
                       )
-                    ORDER BY captured_at_utc,id LIMIT ?
+                    ORDER BY utc_timestamp_us(captured_at_utc),id LIMIT ?
                 )
                 SELECT register_definition_id,bucket_start_utc
                 FROM pending_candidates
@@ -1284,18 +1334,18 @@ class SullairDatabase:
                                (SELECT decoded_numeric FROM register_observations
                                 WHERE compressor_id=? AND register_definition_id=?
                                   AND rollup_complete=0 AND decoded_numeric IS NOT NULL
-                                  AND {bucket_expr}=? ORDER BY captured_at_utc,id LIMIT 1) AS first_numeric,
+                                  AND {bucket_expr}=? ORDER BY utc_timestamp_us(captured_at_utc),id LIMIT 1) AS first_numeric,
                                MIN(decoded_numeric) AS minimum_numeric,
                                AVG(decoded_numeric) AS average_numeric,
                                MAX(decoded_numeric) AS maximum_numeric,
                                (SELECT decoded_numeric FROM register_observations
                                 WHERE compressor_id=? AND register_definition_id=?
                                   AND rollup_complete=0 AND decoded_numeric IS NOT NULL
-                                  AND {bucket_expr}=? ORDER BY captured_at_utc DESC,id DESC LIMIT 1) AS last_numeric
+                                  AND {bucket_expr}=? ORDER BY utc_timestamp_us(captured_at_utc) DESC,id DESC LIMIT 1) AS last_numeric
                         FROM register_observations
                         WHERE compressor_id=? AND register_definition_id=?
                           AND rollup_complete=0 AND decoded_numeric IS NOT NULL
-                          AND {bucket_expr}=? AND captured_at_utc < ?""",
+                          AND {bucket_expr}=? AND utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?)""",
                     (compressor_id, register_id, bucket_seconds, bucket_seconds, bucket_start,
                      compressor_id, register_id, bucket_seconds, bucket_seconds, bucket_start,
                      compressor_id, register_id, bucket_seconds, bucket_seconds, bucket_start, before_utc),
@@ -1316,7 +1366,7 @@ class SullairDatabase:
                     f"""UPDATE register_observations SET rollup_complete=1
                         WHERE compressor_id=? AND register_definition_id=?
                           AND rollup_complete=0 AND decoded_numeric IS NOT NULL
-                          AND {bucket_expr}=? AND captured_at_utc < ?""",
+                          AND {bucket_expr}=? AND utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?)""",
                     (compressor_id, register_id, bucket_seconds, bucket_seconds,
                      bucket_start, before_utc),
                 )
@@ -1376,6 +1426,15 @@ class SullairDatabase:
 
         if status not in {"pending", "sent", "acknowledged", "failed"}:
             raise ValueError(f"Unsupported export status: {status}")
+        sent_at = normalize_utc_timestamp(sent_at_utc, field_name="sent_at_utc") if sent_at_utc is not None else None
+        acknowledged_at = (
+            normalize_utc_timestamp(acknowledged_at_utc, field_name="acknowledged_at_utc")
+            if acknowledged_at_utc is not None else None
+        )
+        next_attempt_at = (
+            normalize_utc_timestamp(next_attempt_at_utc, field_name="next_attempt_at_utc")
+            if next_attempt_at_utc is not None else None
+        )
         with self._connect() as connection:
             connection.execute(
                 """
@@ -1390,8 +1449,8 @@ class SullairDatabase:
                     remote_record_id=COALESCE(?, remote_record_id)
                 WHERE event_id=?
                 """,
-                (status, sent_at_utc, acknowledged_at_utc, utc_now(), error,
-                 next_attempt_at_utc if status == "failed" else None,
+                (status, sent_at, acknowledged_at, utc_now(), error,
+                 next_attempt_at if status == "failed" else None,
                  remote_record_id, event_id),
             )
             if connection.execute("SELECT changes()").fetchone()[0] != 1:
@@ -1408,8 +1467,9 @@ class SullairDatabase:
                        captured_at_utc, attempt_count, last_error, next_attempt_at_utc
                 FROM telemetry_outbox
                 WHERE status='pending'
-                   OR (status='failed' AND (next_attempt_at_utc IS NULL OR next_attempt_at_utc <= ?))
-                ORDER BY queued_at_utc, id
+                   OR (status='failed' AND (next_attempt_at_utc IS NULL OR
+                       utc_timestamp_us(next_attempt_at_utc) <= utc_timestamp_us(?)))
+                ORDER BY utc_timestamp_us(queued_at_utc), id
                 LIMIT ?
                 """,
                 (utc_now(), max(1, min(int(limit), 500))),
@@ -1441,6 +1501,7 @@ class SullairDatabase:
     ) -> int:
         """Delete a bounded batch of old acknowledged outbox payloads only."""
 
+        before_utc = normalize_utc_timestamp(before_utc, field_name="before_utc")
         limit = max(1, min(int(limit), 50_000))
         with self._connect() as connection:
             cursor = connection.execute(
@@ -1451,8 +1512,8 @@ class SullairDatabase:
                     FROM telemetry_outbox
                     WHERE compressor_id=?
                       AND status='acknowledged'
-                      AND acknowledged_at_utc < ?
-                    ORDER BY acknowledged_at_utc, id
+                      AND utc_timestamp_us(acknowledged_at_utc) < utc_timestamp_us(?)
+                    ORDER BY utc_timestamp_us(acknowledged_at_utc), id
                     LIMIT ?
                 )
                 """,
@@ -1507,11 +1568,16 @@ class SullairDatabase:
         if register_key is not None:
             query += " AND d.register_key=?"
             params.append(register_key)
-        query += " ORDER BY o.captured_at_utc DESC LIMIT ?"
+        query += " ORDER BY utc_timestamp_us(o.captured_at_utc) DESC LIMIT ?"
         params.append(max(1, min(limit, 10_000)))
         with self._connect() as connection:
             rows = connection.execute(query, params).fetchall()
-        return [dict(row) for row in rows]
+        results = [dict(row) for row in rows]
+        for row in results:
+            row["captured_at_utc"] = normalize_utc_timestamp(
+                row["captured_at_utc"], field_name="captured_at_utc"
+            )
+        return results
 
     def history_observations(
         self,
@@ -1536,14 +1602,14 @@ class SullairDatabase:
             limit = max(2, min(int(limit), 5_000))
             duration_seconds = (end - start).total_seconds()
             bucket_seconds = max(1, math.ceil((duration_seconds + 2) / limit))
-            start_iso = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-            end_iso = end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            start_iso = _format_utc_timestamp(start)
+            end_iso = _format_utc_timestamp(end)
             start_epoch = int(start.timestamp())
             indexed_start = datetime.fromtimestamp(
-                start_epoch - 2, timezone.utc
+                start_epoch - 15 * 60 * 60, timezone.utc
             ).isoformat(timespec="seconds").replace("+00:00", "Z")
             indexed_end = datetime.fromtimestamp(
-                int(end.timestamp()) + 3, timezone.utc
+                int(end.timestamp()) + 15 * 60 * 60, timezone.utc
             ).isoformat(timespec="seconds").replace("+00:00", "Z")
             end_epoch = int(end.timestamp())
 
@@ -1574,8 +1640,8 @@ class SullairDatabase:
                                 WHERE o.compressor_id=? AND d.register_key=?
                                   AND o.status='ok' AND o.decoded_numeric IS NOT NULL
                                   AND o.captured_at_utc>=? AND o.captured_at_utc<?
-                                  AND julianday(o.captured_at_utc)>=julianday(?)
-                                  AND julianday(o.captured_at_utc)<julianday(?)
+                                  AND utc_timestamp_us(o.captured_at_utc)>=utc_timestamp_us(?)
+                                  AND utc_timestamp_us(o.captured_at_utc)<utc_timestamp_us(?)
                                   AND (o.rollup_complete=0 OR NOT EXISTS (
                                     SELECT 1 FROM metric_rollups existing
                                     WHERE existing.compressor_id=o.compressor_id
@@ -1609,8 +1675,8 @@ class SullairDatabase:
                                     + r.bucket_seconds,'unixepoch')>?
                             ) source_points
                             WHERE captured_at_utc>=? AND captured_at_utc<?
-                              AND julianday(captured_at_utc)>=julianday(?)
-                              AND julianday(captured_at_utc)<julianday(?)
+                              AND utc_timestamp_us(captured_at_utc)>=utc_timestamp_us(?)
+                              AND utc_timestamp_us(captured_at_utc)<utc_timestamp_us(?)
                         ), ranked AS (
                             SELECT *,SUM(represented_count) OVER (
                                        PARTITION BY bucket_index) AS sample_count,
@@ -1622,7 +1688,7 @@ class SullairDatabase:
                                        PARTITION BY bucket_index) AS represented_end_utc,
                                    ROW_NUMBER() OVER (
                                        PARTITION BY bucket_index
-                                       ORDER BY captured_at_utc DESC,id DESC
+                                       ORDER BY utc_timestamp_us(captured_at_utc) DESC,id DESC
                                    ) AS bucket_row
                             FROM selected
                         )
@@ -1636,7 +1702,7 @@ class SullairDatabase:
                                source_resolution_seconds,contains_rollup,source,
                                point_time_semantics AS time_semantics
                         FROM ranked WHERE bucket_row=1
-                        ORDER BY captured_at_utc,id LIMIT ?"""
+                        ORDER BY utc_timestamp_us(captured_at_utc),id LIMIT ?"""
                         rows = connection.execute(
                             counter_query,
                             (
@@ -1712,8 +1778,8 @@ class SullairDatabase:
                     JOIN register_definitions d ON d.id=h.register_definition_id
                     WHERE h.captured_at_utc >= ?
                       AND h.captured_at_utc < ?
-                      AND julianday(h.captured_at_utc) >= julianday(?)
-                      AND julianday(h.captured_at_utc) < julianday(?)
+                      AND utc_timestamp_us(h.captured_at_utc) >= utc_timestamp_us(?)
+                      AND utc_timestamp_us(h.captured_at_utc) < utc_timestamp_us(?)
                       AND (? IS NULL OR d.register_key=?)
                 ), bucketed AS (
                     SELECT
@@ -1802,9 +1868,9 @@ class SullairDatabase:
                     source_start + (source_end - source_start) / 2
                     if has_interval_average else source_start
                 )
-                row["captured_at_utc"] = timestamp.isoformat(
-                    timespec="milliseconds"
-                ).replace("+00:00", "Z")
+                row["captured_at_utc"] = _format_utc_timestamp(timestamp)
+                row["source_start_utc"] = _format_utc_timestamp(source_start)
+                row["source_end_utc"] = _format_utc_timestamp(source_end)
                 row["time_semantics"] = (
                     "interval_average" if has_interval_average else "sample"
                 )
@@ -1851,11 +1917,20 @@ class SullairDatabase:
         if register_key is not None:
             query += " AND d.register_key=?"
             params.append(register_key)
-        query += " ORDER BY h.captured_at_utc DESC LIMIT ?"
+        query += " ORDER BY utc_timestamp_us(h.captured_at_utc) DESC LIMIT ?"
         params.append(max(1, min(limit, 10_000)))
         with self._connect() as connection:
             rows = connection.execute(query, params).fetchall()
-        return [dict(row) for row in rows]
+        results = [dict(row) for row in rows]
+        for row in results:
+            row["captured_at_utc"] = normalize_utc_timestamp(
+                row["captured_at_utc"], field_name="captured_at_utc"
+            )
+            if row.get("bucket_start_utc"):
+                row["bucket_start_utc"] = normalize_utc_timestamp(
+                    row["bucket_start_utc"], field_name="bucket_start_utc"
+                )
+        return results
 
     def history_offline_intervals(
         self,
@@ -1867,13 +1942,20 @@ class SullairDatabase:
     ) -> list[dict[str, str]]:
         """Return offline poll windows for poll groups that record this point."""
 
+        start_utc = normalize_utc_timestamp(start_utc, field_name="start_utc")
+        end_utc = normalize_utc_timestamp(end_utc, field_name="end_utc")
+        if _parse_utc_timestamp(end_utc, field_name="end_utc") <= _parse_utc_timestamp(
+            start_utc, field_name="start_utc"
+        ):
+            raise ValueError("end_utc must be later than start_utc")
+
         query = """
             SELECT p.started_at_utc, p.finished_at_utc, p.poll_group
             FROM poll_runs p
             WHERE p.compressor_id=?
               AND p.connection_state='offline'
-              AND p.started_at_utc < ?
-              AND p.finished_at_utc >= ?
+              AND utc_timestamp_us(p.started_at_utc) < utc_timestamp_us(?)
+              AND utc_timestamp_us(p.finished_at_utc) >= utc_timestamp_us(?)
               AND p.poll_group IN (
                   SELECT DISTINCT source_poll.poll_group
                   FROM register_observations o
@@ -1881,14 +1963,19 @@ class SullairDatabase:
                   JOIN register_definitions d ON d.id=o.register_definition_id
                   WHERE o.compressor_id=? AND d.register_key=?
               )
-            ORDER BY p.started_at_utc, p.finished_at_utc
+            ORDER BY utc_timestamp_us(p.started_at_utc), utc_timestamp_us(p.finished_at_utc)
             LIMIT 5000
         """
         with self._connect() as connection:
             rows = connection.execute(
                 query, (compressor_id, end_utc, start_utc, compressor_id, register_key)
             ).fetchall()
-        return [dict(row) for row in rows]
+        results = [dict(row) for row in rows]
+        for row in results:
+            for key in ("started_at_utc", "finished_at_utc"):
+                if row[key] is not None:
+                    row[key] = normalize_utc_timestamp(row[key], field_name=key)
+        return results
 
     def counter_history_events(
         self,
@@ -1905,25 +1992,30 @@ class SullairDatabase:
         end = _parse_utc_timestamp(end_utc, field_name="end_utc")
         if end <= start:
             raise ValueError("end_utc must be later than start_utc")
-        start_iso = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        end_iso = end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        start_iso = _format_utc_timestamp(start)
+        end_iso = _format_utc_timestamp(end)
         limit = max(1, min(int(limit), 5_000))
         query = """SELECT e.id,e.source_observation_id,e.captured_at_utc,e.event_type,
                           e.previous_value,e.current_value,e.delta_value,e.details_json,
                           d.register_key,d.description,d.unit
                    FROM counter_events e
                    JOIN register_definitions d ON d.id=e.register_definition_id
-                   WHERE e.compressor_id=? AND e.captured_at_utc>=? AND e.captured_at_utc<?"""
+                   WHERE e.compressor_id=?
+                     AND utc_timestamp_us(e.captured_at_utc)>=utc_timestamp_us(?)
+                     AND utc_timestamp_us(e.captured_at_utc)<utc_timestamp_us(?)"""
         params: list[Any] = [compressor_id, start_iso, end_iso]
         if register_key:
             query += " AND d.register_key=?"
             params.append(register_key)
-        query += " ORDER BY e.captured_at_utc,e.id LIMIT ?"
+        query += " ORDER BY utc_timestamp_us(e.captured_at_utc),e.id LIMIT ?"
         params.append(limit + 1)
         with self._connect() as connection:
             rows = connection.execute(query, params).fetchall()
         events = [dict(row) for row in rows]
         for event in events:
+            event["captured_at_utc"] = normalize_utc_timestamp(
+                event["captured_at_utc"], field_name="captured_at_utc"
+            )
             event["details"] = json.loads(event.pop("details_json"))
         return events
 
@@ -1942,8 +2034,8 @@ class SullairDatabase:
         end = _parse_utc_timestamp(end_utc, field_name="end_utc")
         if end <= start:
             raise ValueError("end_utc must be later than start_utc")
-        start_iso = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        end_iso = end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        start_iso = _format_utc_timestamp(start)
+        end_iso = _format_utc_timestamp(end)
         limit = max(1, min(int(limit), 5_000))
         query = """
             SELECT e.id, e.captured_at_utc, e.event_type, e.decoder,
@@ -1955,18 +2047,22 @@ class SullairDatabase:
             JOIN register_definitions d ON d.id=e.register_definition_id
             JOIN catalog_versions c ON c.id=e.catalog_version_id
             WHERE e.compressor_id=?
-              AND e.captured_at_utc >= ? AND e.captured_at_utc < ?
+              AND utc_timestamp_us(e.captured_at_utc) >= utc_timestamp_us(?)
+              AND utc_timestamp_us(e.captured_at_utc) < utc_timestamp_us(?)
         """
         params: list[Any] = [compressor_id, start_iso, end_iso]
         if register_key:
             query += " AND d.register_key=?"
             params.append(register_key)
-        query += " ORDER BY e.captured_at_utc DESC, e.id DESC LIMIT ?"
+        query += " ORDER BY utc_timestamp_us(e.captured_at_utc) DESC, e.id DESC LIMIT ?"
         params.append(limit + 1)
         with self._connect() as connection:
             rows = connection.execute(query, params).fetchall()
         events = [dict(row) for row in rows]
         for event in events:
+            event["captured_at_utc"] = normalize_utc_timestamp(
+                event["captured_at_utc"], field_name="captured_at_utc"
+            )
             for column in ("previous_value_json", "new_value_json", "raw_words_json"):
                 value_column = column.removesuffix("_json")
                 event[value_column] = (
@@ -2053,7 +2149,10 @@ class SullairDatabase:
     ) -> int:
         """Delete at most ``limit`` rows from each expired history table."""
 
-        raw_cutoff = raw_before_utc or before_utc
+        before_utc = normalize_utc_timestamp(before_utc, field_name="before_utc")
+        raw_cutoff = normalize_utc_timestamp(
+            raw_before_utc or before_utc, field_name="raw_before_utc"
+        )
         limit = max(1, min(int(limit), 50_000))
 
         with self._connect() as connection:
@@ -2061,32 +2160,32 @@ class SullairDatabase:
                 """
                 DELETE FROM register_observations
                 WHERE id IN (SELECT id FROM register_observations
-                WHERE compressor_id=? AND captured_at_utc < ?
-                  AND (decoded_numeric IS NULL OR rollup_complete=1 OR captured_at_utc < ?)
+                WHERE compressor_id=? AND utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?)
+                  AND (decoded_numeric IS NULL OR rollup_complete=1 OR utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?))
                   AND NOT EXISTS (
                       SELECT 1 FROM telemetry_outbox e
                       WHERE e.observation_id=register_observations.id
-                  ) ORDER BY captured_at_utc,id LIMIT ?)
+                  ) ORDER BY utc_timestamp_us(captured_at_utc),id LIMIT ?)
                 """,
                 (compressor_id, raw_cutoff, before_utc, limit),
             )
             rollup_cursor = connection.execute(
                 """DELETE FROM metric_rollups WHERE id IN (
-                    SELECT id FROM metric_rollups WHERE compressor_id=? AND bucket_start_utc < ?
-                    ORDER BY bucket_start_utc,id LIMIT ?)""",
+                    SELECT id FROM metric_rollups WHERE compressor_id=? AND utc_timestamp_us(bucket_start_utc) < utc_timestamp_us(?)
+                    ORDER BY utc_timestamp_us(bucket_start_utc),id LIMIT ?)""",
                 (compressor_id, before_utc, limit),
             )
             discrete_cursor = connection.execute(
                 """DELETE FROM discrete_state_events WHERE id IN (
-                    SELECT id FROM discrete_state_events WHERE compressor_id=? AND captured_at_utc < ?
-                    ORDER BY captured_at_utc,id LIMIT ?)""",
+                    SELECT id FROM discrete_state_events WHERE compressor_id=? AND utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?)
+                    ORDER BY utc_timestamp_us(captured_at_utc),id LIMIT ?)""",
                 (compressor_id, before_utc, limit),
             )
             counter_event_cursor = connection.execute(
                 """DELETE FROM counter_events WHERE id IN (
                     SELECT id FROM counter_events
-                    WHERE compressor_id=? AND captured_at_utc < ?
-                    ORDER BY captured_at_utc,id LIMIT ?)""",
+                    WHERE compressor_id=? AND utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?)
+                    ORDER BY utc_timestamp_us(captured_at_utc),id LIMIT ?)""",
                 (compressor_id, before_utc, limit),
             )
             poll_cursor = connection.execute(

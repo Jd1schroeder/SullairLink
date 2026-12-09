@@ -8,10 +8,101 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 from sullairlink.registers.catalog import get_register
-from sullairlink.storage.database import RegisterObservation, SullairDatabase
+from sullairlink.storage.database import RegisterObservation, SullairDatabase, normalize_utc_timestamp
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_timestamp_normalization_requires_offset_and_preserves_microseconds(self):
+        self.assertEqual(
+            normalize_utc_timestamp("2026-12-01T01:30:00.123456+01:30"),
+            "2026-12-01T00:00:00.123456Z",
+        )
+        self.assertEqual(
+            normalize_utc_timestamp(datetime(
+                2026, 12, 1, 1, 30, tzinfo=timezone(timedelta(hours=1, minutes=30))
+            )),
+            "2026-12-01T00:00:00.000000Z",
+        )
+        for value in (
+            "2026-12-01T01:30:00",
+            datetime(2026, 12, 1, 1, 30),
+            "not-a-timestamp",
+            "2026-12-01T01:30:00.1234567Z",
+            "",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                normalize_utc_timestamp(value)
+
+    def test_record_poll_normalizes_offset_timestamps_for_storage(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="fast",
+                source="scheduled",
+                connection_state="connected",
+                started_at_utc="2026-12-01T01:30:00.123456+01:30",
+                finished_at_utc="2026-12-01T01:30:00.654321+01:30",
+                observations=[RegisterObservation(
+                    register_key="package_discharge_pressure",
+                    raw_words=(100,), decoded_numeric=6.25, unit="PSIG",
+                    captured_at_utc="2026-12-01T01:30:00.500001+01:30",
+                )],
+            )
+            with database._connect() as connection:
+                poll = connection.execute(
+                    "SELECT started_at_utc,finished_at_utc FROM poll_runs"
+                ).fetchone()
+                observation = connection.execute(
+                    "SELECT captured_at_utc FROM register_observations"
+                ).fetchone()
+            self.assertEqual(poll["started_at_utc"], "2026-12-01T00:00:00.123456Z")
+            self.assertEqual(poll["finished_at_utc"], "2026-12-01T00:00:00.654321Z")
+            self.assertEqual(observation["captured_at_utc"], "2026-12-01T00:00:00.500001Z")
+
+    def test_retention_cutoff_compares_legacy_offset_timestamps_by_instant(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="fast",
+                source="scheduled",
+                connection_state="connected",
+                started_at_utc="2020-01-01T00:00:00Z",
+                finished_at_utc="2020-01-01T00:00:01Z",
+                observations=[RegisterObservation(
+                    register_key="package_discharge_pressure",
+                    raw_words=(101,), decoded_numeric=6.25, unit="PSIG",
+                    captured_at_utc="2020-01-01T00:00:00Z",
+                )],
+            )
+            with database._connect() as connection:
+                connection.execute(
+                    "UPDATE register_observations SET captured_at_utc=?",
+                    ("2020-01-01T00:30:00-02:00",),
+                )
+                connection.commit()
+            database.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2020-01-01T02:30:00Z",
+                raw_before_utc="2020-01-01T02:30:00Z",
+            )
+            self.assertEqual(database.table_counts()["register_observations"], 1)
+            database.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2020-01-01T02:30:01Z",
+                raw_before_utc="2020-01-01T02:30:01Z",
+            )
+            self.assertEqual(database.table_counts()["register_observations"], 0)
+
     @contextmanager
     def database_fixture(self):
         root = Path('.tmp')
@@ -106,21 +197,21 @@ class DatabaseTests(unittest.TestCase):
                 event_id="test-event-1",
                 compressor_id=compressor_id,
                 payload={"register_key": "vfd_current", "value": 98.5},
-                captured_at_utc="2026-11-02T20:42:01.120Z",
+                captured_at_utc="2026-11-02T20:42:01.120000Z",
             )
             self.assertEqual(outbox_id, 1)
             self.assertEqual(database.enqueue_export(
                 event_id="test-event-1",
                 compressor_id=compressor_id,
                 payload={"duplicate": True},
-                captured_at_utc="2026-11-02T20:42:01.120Z",
+                captured_at_utc="2026-11-02T20:42:01.120000Z",
             ), outbox_id)
 
             database.update_export_delivery(
                 event_id="test-event-1",
                 status="acknowledged",
-                sent_at_utc="2026-11-02T20:42:03.410Z",
-                acknowledged_at_utc="2026-11-02T20:42:03.590Z",
+                sent_at_utc="2026-11-02T20:42:03.410000Z",
+                acknowledged_at_utc="2026-11-02T20:42:03.590000Z",
                 remote_record_id="remote-42",
             )
             with database._connect() as connection:
@@ -130,9 +221,9 @@ class DatabaseTests(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(dict(row), {
                 "status": "acknowledged",
-                "captured_at_utc": "2026-11-02T20:42:01.120Z",
-                "sent_at_utc": "2026-11-02T20:42:03.410Z",
-                "acknowledged_at_utc": "2026-11-02T20:42:03.590Z",
+                "captured_at_utc": "2026-11-02T20:42:01.120000Z",
+                "sent_at_utc": "2026-11-02T20:42:03.410000Z",
+                "acknowledged_at_utc": "2026-11-02T20:42:03.590000Z",
                 "attempt_count": 1,
                 "remote_record_id": "remote-42",
             })
@@ -143,7 +234,7 @@ class DatabaseTests(unittest.TestCase):
             database.initialize()
             compressor_id = database.ensure_compressor()
             for event_id, status, acknowledged_at in (
-                ("old-ack", "acknowledged", "2020-01-01T00:00:00.000Z"),
+                ("old-ack", "acknowledged", "2020-01-01T00:00:00.000000Z"),
                 ("recent-ack", "acknowledged", "2026-12-07T00:00:00.000Z"),
                 ("pending", "pending", None),
                 ("failed", "failed", None),
@@ -152,7 +243,7 @@ class DatabaseTests(unittest.TestCase):
                     event_id=event_id,
                     compressor_id=compressor_id,
                     payload={"id": event_id},
-                    captured_at_utc="2020-01-01T00:00:00.000Z",
+                    captured_at_utc="2020-01-01T00:00:00.000000Z",
                 )
                 if status != "pending":
                     database.update_export_delivery(
@@ -240,9 +331,9 @@ class DatabaseTests(unittest.TestCase):
                     register_key="package_discharge_pressure",
                     raw_words=(1607,),
                     decoded_numeric=100.4375,
-                    captured_at_utc="2020-01-01T00:00:00.000Z",
+                    captured_at_utc="2020-01-01T00:00:00.000000Z",
                 ),),
-                started_at_utc="2020-01-01T00:00:00.000Z",
+                started_at_utc="2020-01-01T00:00:00.000000Z",
                 finished_at_utc="2020-01-01T00:00:01.000Z",
             )
             with database._connect() as connection:
@@ -254,7 +345,7 @@ class DatabaseTests(unittest.TestCase):
                 compressor_id=compressor_id,
                 observation_id=observation_id,
                 payload={"value": 100.4375},
-                captured_at_utc="2020-01-01T00:00:00.000Z",
+                captured_at_utc="2020-01-01T00:00:00.000000Z",
             )
 
             self.assertEqual(database.purge_history_before(
@@ -343,7 +434,7 @@ class DatabaseTests(unittest.TestCase):
                 source="test",
                 connection_state="connected",
                 observations=observations,
-                started_at_utc="2020-01-01T00:00:00Z",
+                started_at_utc="2020-01-01T00:00:00.000000Z",
                 finished_at_utc="2020-01-01T20:00:00Z",
             )
 
@@ -587,9 +678,9 @@ class DatabaseTests(unittest.TestCase):
                     finished_at_utc=captured_at,
                 )
 
-            record_state("2020-01-01T00:00:00Z", 5, "Standby")
+            record_state("2020-01-01T00:00:00.000000Z", 5, "Standby")
             record_state("2020-01-01T00:00:30Z", 5, "Standby")
-            record_state("2020-01-01T00:01:00Z", 6, "Starting")
+            record_state("2020-01-01T00:01:00.000000Z", 6, "Starting")
             record_state(
                 "2020-01-01T00:02:00Z", None, "",
                 status="error", error_code="timeout",
@@ -597,7 +688,7 @@ class DatabaseTests(unittest.TestCase):
 
             events = database.discrete_history_events(
                 compressor_id=compressor_id,
-                start_utc="2020-01-01T00:00:00Z",
+                start_utc="2020-01-01T00:00:00.000000Z",
                 end_utc="2020-01-02T00:00:00Z",
             )
             self.assertEqual([event["event_type"] for event in events], [
@@ -615,7 +706,7 @@ class DatabaseTests(unittest.TestCase):
             reopened.initialize()
             persisted = reopened.discrete_history_events(
                 compressor_id=compressor_id,
-                start_utc="2020-01-01T00:00:00Z",
+                start_utc="2020-01-01T00:00:00.000000Z",
                 end_utc="2020-01-02T00:00:00Z",
             )
             self.assertEqual(len(persisted), 3)
@@ -631,7 +722,7 @@ class DatabaseTests(unittest.TestCase):
             migrated.initialize()
             backfilled = migrated.discrete_history_events(
                 compressor_id=compressor_id,
-                start_utc="2020-01-01T00:00:00Z",
+                start_utc="2020-01-01T00:00:00.000000Z",
                 end_utc="2020-01-02T00:00:00Z",
             )
             self.assertEqual(len(backfilled), 3)
@@ -650,7 +741,7 @@ class DatabaseTests(unittest.TestCase):
                 end_utc="2020-01-02T00:00:00Z",
             )
             self.assertEqual(len(remaining), 2)
-            self.assertEqual(remaining[0]["captured_at_utc"], "2020-01-01T00:01:00Z")
+            self.assertEqual(remaining[0]["captured_at_utc"], "2020-01-01T00:01:00.000000Z")
             migrated.purge_history_before(
                 compressor_id=compressor_id,
                 before_utc="2020-01-01T00:00:30Z",
@@ -679,12 +770,12 @@ class DatabaseTests(unittest.TestCase):
                     )
                     for key in register_keys
                 ),
-                started_at_utc="2020-01-01T00:00:00Z",
+                started_at_utc="2020-01-01T00:00:00.000000Z",
                 finished_at_utc="2020-01-01T00:00:01Z",
             )
             events = database.discrete_history_events(
                 compressor_id=compressor_id,
-                start_utc="2020-01-01T00:00:00Z",
+                start_utc="2020-01-01T00:00:00.000000Z",
                 end_utc="2020-01-02T00:00:00Z",
             )
             self.assertEqual({event["register_key"] for event in events}, set(register_keys))
@@ -732,10 +823,10 @@ class DatabaseTests(unittest.TestCase):
             self.assertLessEqual(len(history), 100)
             self.assertEqual(sum(row["sample_count"] for row in history), 1201)
             self.assertEqual(sum(row["source_point_count"] for row in history), 1201)
-            self.assertEqual(history[0]["source_start_utc"], "2020-01-01T00:00:00.000Z")
-            self.assertEqual(history[0]["bucket_start_utc"], "2020-01-01T00:00:00.000Z")
+            self.assertEqual(history[0]["source_start_utc"], "2020-01-01T00:00:00.000000Z")
+            self.assertEqual(history[0]["bucket_start_utc"], "2020-01-01T00:00:00.000000Z")
             self.assertEqual(history[0]["time_semantics"], "interval_average")
-            self.assertGreater(history[-1]["captured_at_utc"], "2020-01-01T00:00:00.000Z")
+            self.assertGreater(history[-1]["captured_at_utc"], "2020-01-01T00:00:00.000000Z")
             self.assertTrue(all(row["source"] == "range_bucket" for row in history))
             self.assertTrue(all(row["bucket_seconds"] > 0 for row in history))
 
@@ -780,8 +871,8 @@ class DatabaseTests(unittest.TestCase):
             history = database.history_observations(
                 compressor_id=compressor_id,
                 register_key="package_discharge_pressure",
-                start_utc="2020-01-01T00:00:00Z",
-                end_utc="2020-01-01T01:00:00Z",
+                start_utc="2020-01-01T00:00:00.000000Z",
+                end_utc="2020-01-01T01:00:00.000000Z",
                 limit=2_000,
             )
 
@@ -792,9 +883,9 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(point["maximum_numeric"], 100.0)
             self.assertTrue(point["contains_rollup"])
             self.assertEqual(point["source_resolution_seconds"], 3600)
-            self.assertEqual(point["source_start_utc"], "2020-01-01T00:00:00Z")
-            self.assertEqual(point["source_end_utc"], "2020-01-01T01:00:00Z")
-            self.assertEqual(point["captured_at_utc"], "2020-01-01T00:30:00.000Z")
+            self.assertEqual(point["source_start_utc"], "2020-01-01T00:00:00.000000Z")
+            self.assertEqual(point["source_end_utc"], "2020-01-01T01:00:00.000000Z")
+            self.assertEqual(point["captured_at_utc"], "2020-01-01T00:30:00.000000Z")
             self.assertEqual(point["time_semantics"], "interval_average")
 
     def test_range_history_requires_valid_ordered_offset_aware_bounds(self):
@@ -803,7 +894,7 @@ class DatabaseTests(unittest.TestCase):
             database.initialize()
             compressor_id = database.ensure_compressor()
             with self.assertRaisesRegex(ValueError, "Both start_utc and end_utc"):
-                database.history_observations(compressor_id=compressor_id, start_utc="2020-01-01T00:00:00Z")
+                database.history_observations(compressor_id=compressor_id, start_utc="2020-01-01T00:00:00.000000Z")
             with self.assertRaisesRegex(ValueError, "UTC offset"):
                 database.history_observations(
                     compressor_id=compressor_id,
@@ -814,7 +905,7 @@ class DatabaseTests(unittest.TestCase):
                 database.history_observations(
                     compressor_id=compressor_id,
                     start_utc="2020-01-02T00:00:00Z",
-                    end_utc="2020-01-01T00:00:00Z",
+                    end_utc="2020-01-01T00:00:00.000000Z",
                 )
 
     def test_offline_history_returns_only_poll_groups_used_by_the_register(self):
@@ -832,9 +923,9 @@ class DatabaseTests(unittest.TestCase):
                 observations=[RegisterObservation(
                     register_key="package_discharge_pressure",
                     decoded_numeric=100.0,
-                    captured_at_utc="2020-01-01T00:00:00Z",
+                    captured_at_utc="2020-01-01T00:00:00.000000Z",
                 )],
-                started_at_utc="2020-01-01T00:00:00Z",
+                started_at_utc="2020-01-01T00:00:00.000000Z",
                 finished_at_utc="2020-01-01T00:00:01Z",
             )
             for group in ("fast", "counters"):
@@ -845,7 +936,7 @@ class DatabaseTests(unittest.TestCase):
                     source="test",
                     connection_state="offline",
                     observations=[],
-                    started_at_utc="2020-01-01T00:01:00Z",
+                    started_at_utc="2020-01-01T00:01:00.000000Z",
                     finished_at_utc="2020-01-01T00:01:01Z",
                 )
 

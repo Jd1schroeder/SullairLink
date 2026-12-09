@@ -20,6 +20,17 @@ It contains:
 The storage layer does not contact the compressor and does not expose Modbus
 write operations.
 
+All timestamps written by the storage layer use canonical UTC ISO-8601 text
+with six fractional digits and a trailing `Z` (for example,
+`2026-12-01T00:00:00.123456Z`). Timestamp inputs must include `Z` or an
+explicit numeric UTC offset; offset-aware values are converted to UTC before
+they are persisted or used in range and retention comparisons. Naive datetime
+objects and strings without an offset are rejected, and fractions finer than
+microseconds are rejected rather than silently truncated. API range responses
+also return canonical UTC timestamps. Existing rows are not rewritten on
+upgrade; chronological range, ordering, and retention operations interpret
+their stored offsets as instants.
+
 When SullairLink runs, its read-only background collector initializes this
 database, synchronizes the catalog, and samples the selected STS process and
 status points every 30 seconds by default. The seven controller counters are

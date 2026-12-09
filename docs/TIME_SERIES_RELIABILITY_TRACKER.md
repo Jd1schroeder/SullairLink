@@ -20,14 +20,14 @@ implementation before beginning work; code locations may move.
 | 5 | Disabling local recording suspends history cleanup | Medium | Complete |
 | 6 | Retention cleanup is unbounded for large backlogs | Medium | Complete |
 | 7 | Counter resets and rollovers are not identified | Medium | Complete |
-| 8 | Timestamp strings are not normalized or validated | Low-medium | Open |
+| 8 | Timestamp strings are not normalized or validated | Low-medium | Complete |
 
 ## Findings
 
 ### 1. Trend history is limited to 500 samples
 
 **Priority:** High  
-**Status:** Complete  
+**Status:** Complete
 **Evidence:** `src/sullairlink/web/dashboard.py` (`history_payload`, currently
 passes `limit=500`); `src/sullairlink/storage/database.py`
 (`history_observations`, applies a caller-provided limit). The default history
@@ -303,11 +303,11 @@ verification passed with `npm.cmd run typecheck` and `npm.cmd run build`.
 ### 8. Timestamp strings are not normalized or validated
 
 **Priority:** Low-medium  
-**Status:** Open  
-**Evidence:** `src/sullairlink/storage/database.py` (`_timestamp`) converts
-`datetime` objects to UTC but returns string inputs unchanged. Internal
-collector-generated timestamps use UTC `Z` form; other callers can pass
-offset-bearing or noncanonical strings.
+**Status:** Complete
+**Evidence:** `src/sullairlink/storage/database.py`
+(`normalize_utc_timestamp`, `_timestamp`, range queries, retention queries)
+enforces the storage policy. `src/sullairlink/web/dashboard.py` validates
+history API bounds and emits normalized range values.
 
 **Impact:** SQLite history ordering and cutoff queries compare timestamp text.
 Mixed formats or offsets can therefore sort differently from chronological
@@ -315,15 +315,27 @@ order or be included/excluded incorrectly at retention boundaries.
 
 **Acceptance criteria:**
 
-- [ ] All accepted timestamp inputs are parsed, validated, and normalized to
+- [x] All accepted timestamp inputs are parsed, validated, and normalized to
       one UTC representation before persistence and comparison.
-- [ ] Invalid or ambiguous timestamps fail clearly rather than being stored
+- [x] Invalid or ambiguous timestamps fail clearly rather than being stored
       as if canonical.
-- [ ] The naive-datetime policy is explicit and tested.
-- [ ] Tests cover equivalent instants with different offsets, fractional
+- [x] The naive-datetime policy is explicit and tested.
+- [x] Tests cover equivalent instants with different offsets, fractional
       seconds, cutoff boundaries, and invalid strings.
 
-**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+**Completion evidence / notes:** Timestamp inputs must include `Z` or a
+numeric UTC offset. Naive datetime objects and strings are rejected; precision
+finer than microseconds is rejected. Persisted values use fixed-width
+`YYYY-MM-DDTHH:MM:SS.ffffffZ`. Explicit range, outbox, and retention inputs
+are normalized before storage or comparison. SQLite registers a UTC
+microsecond sort key for chronological filtering and ordering of legacy
+offset-bearing rows; trend-range indexed prefilters cover the full ISO offset
+span. API timestamps
+are normalized on output; no full-database rewrite is required. Storage policy
+is documented in `docs/STORAGE.md`. `tests/test_database.py` covers equivalent
+offset instants, aware and naive datetimes, invalid and excessive precision,
+canonical persistence, and exact retention cutoff behavior. Full Python suite:
+58 tests passed. Frontend files were not changed.
 
 ## Closing a Finding
 

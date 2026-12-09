@@ -31,8 +31,8 @@ class DashboardUiTests(unittest.TestCase):
         self.assertEqual(payload["events"], [events[1]])
         query.assert_called_once_with(
             compressor_id=7,
-            start_utc="2026-12-01T00:00:00Z",
-            end_utc="2026-12-02T00:00:00Z",
+            start_utc="2026-12-01T00:00:00.000000Z",
+            end_utc="2026-12-02T00:00:00.000000Z",
             limit=1,
         )
 
