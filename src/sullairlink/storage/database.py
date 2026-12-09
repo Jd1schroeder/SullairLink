@@ -26,6 +26,7 @@ from sullairlink.registers.catalog import (
     RegisterDefinition,
     VALUE_LABELS,
 )
+from sullairlink.storage.delivery_repository import DeliveryRepository
 
 
 DEFAULT_DATABASE_PATH = Path("data") / "sullairlink.sqlite3"
@@ -461,6 +462,11 @@ class SullairDatabase:
         self.path = Path(path)
         self._definition_id_cache: dict[str, dict[str, int]] = {}
         self._definition_decoder_cache: dict[str, dict[str, str | None]] = {}
+        self._delivery_repository = DeliveryRepository(
+            self._connect,
+            normalize_timestamp=normalize_utc_timestamp,
+            now=utc_now,
+        )
 
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection, None, None]:
@@ -1399,28 +1405,14 @@ class SullairDatabase:
         ``event_id`` is the idempotency key. Replaying the same event is safe
         and returns the existing outbox row instead of creating a duplicate.
         """
-
-        stored = _timestamp(stored_at_utc)
-        queued = utc_now()
-        payload_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        with self._connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO telemetry_outbox (
-                    event_id, compressor_id, observation_id, payload_json,
-                    captured_at_utc, stored_at_utc, queued_at_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(event_id) DO NOTHING
-                """,
-                (event_id, compressor_id, observation_id, payload_json,
-                 _timestamp(captured_at_utc), stored, queued),
-            )
-            row = connection.execute(
-                "SELECT id FROM telemetry_outbox WHERE event_id=?", (event_id,)
-            ).fetchone()
-            connection.commit()
-        assert row is not None
-        return int(row["id"])
+        return self._delivery_repository.enqueue_export(
+            event_id=event_id,
+            compressor_id=compressor_id,
+            payload=payload,
+            captured_at_utc=captured_at_utc,
+            observation_id=observation_id,
+            stored_at_utc=stored_at_utc,
+        )
 
     def update_export_delivery(
         self,
@@ -1435,76 +1427,25 @@ class SullairDatabase:
     ) -> None:
         """Record send/acknowledgement timestamps for an outbox event."""
 
-        if status not in {"pending", "sent", "acknowledged", "failed"}:
-            raise ValueError(f"Unsupported export status: {status}")
-        sent_at = normalize_utc_timestamp(sent_at_utc, field_name="sent_at_utc") if sent_at_utc is not None else None
-        acknowledged_at = (
-            normalize_utc_timestamp(acknowledged_at_utc, field_name="acknowledged_at_utc")
-            if acknowledged_at_utc is not None else None
+        self._delivery_repository.update_export_delivery(
+            event_id=event_id,
+            status=status,
+            sent_at_utc=sent_at_utc,
+            acknowledged_at_utc=acknowledged_at_utc,
+            remote_record_id=remote_record_id,
+            error=error,
+            next_attempt_at_utc=next_attempt_at_utc,
         )
-        next_attempt_at = (
-            normalize_utc_timestamp(next_attempt_at_utc, field_name="next_attempt_at_utc")
-            if next_attempt_at_utc is not None else None
-        )
-        with self._connect() as connection:
-            connection.execute(
-                """
-                UPDATE telemetry_outbox
-                SET status=?,
-                    sent_at_utc=COALESCE(?, sent_at_utc),
-                    acknowledged_at_utc=COALESCE(?, acknowledged_at_utc),
-                    attempt_count=attempt_count + 1,
-                    last_attempt_at_utc=?,
-                    last_error=?,
-                    next_attempt_at_utc=?,
-                    remote_record_id=COALESCE(?, remote_record_id)
-                WHERE event_id=?
-                """,
-                (status, sent_at, acknowledged_at, utc_now(), error,
-                 next_attempt_at if status == "failed" else None,
-                 remote_record_id, event_id),
-            )
-            changes = connection.execute("SELECT changes()").fetchone()
-            if changes is None:
-                raise RuntimeError("SQLite did not return the export update count")
-            if changes[0] != 1:
-                raise KeyError(f"Unknown export event: {event_id}")
-            connection.commit()
 
     def pending_exports(self, *, limit: int = 20) -> list[dict[str, Any]]:
         """Return queued envelopes and failed rows whose retry time is due."""
 
-        with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT id, event_id, compressor_id, payload_json,
-                       captured_at_utc, attempt_count, last_error, next_attempt_at_utc
-                FROM telemetry_outbox
-                WHERE status='pending'
-                   OR (status='failed' AND (next_attempt_at_utc IS NULL OR
-                       utc_timestamp_us(next_attempt_at_utc) <= utc_timestamp_us(?)))
-                ORDER BY utc_timestamp_us(queued_at_utc), id
-                LIMIT ?
-                """,
-                (utc_now(), max(1, min(int(limit), 500))),
-            ).fetchall()
-        return [dict(row) for row in rows]
+        return self._delivery_repository.pending_exports(limit=limit)
 
     def export_summary(self) -> dict[str, int]:
         """Return delivery queue counts without exposing payloads or secrets."""
 
-        with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT status, COUNT(*) AS count FROM telemetry_outbox GROUP BY status"
-            ).fetchall()
-        summary = {"total": 0, "pending": 0, "failed": 0, "sent": 0, "acknowledged": 0}
-        for row in rows:
-            status = str(row["status"])
-            count = int(row["count"])
-            if status in summary:
-                summary[status] = count
-            summary["total"] += count
-        return summary
+        return self._delivery_repository.export_summary()
 
     def purge_acknowledged_exports_before(
         self,
@@ -1515,53 +1456,21 @@ class SullairDatabase:
     ) -> int:
         """Delete a bounded batch of old acknowledged outbox payloads only."""
 
-        before_utc = normalize_utc_timestamp(before_utc, field_name="before_utc")
-        limit = max(1, min(int(limit), 50_000))
-        with self._connect() as connection:
-            cursor = connection.execute(
-                """
-                DELETE FROM telemetry_outbox
-                WHERE id IN (
-                    SELECT id
-                    FROM telemetry_outbox
-                    WHERE compressor_id=?
-                      AND status='acknowledged'
-                      AND utc_timestamp_us(acknowledged_at_utc) < utc_timestamp_us(?)
-                    ORDER BY utc_timestamp_us(acknowledged_at_utc), id
-                    LIMIT ?
-                )
-                """,
-                (compressor_id, _timestamp(before_utc), limit),
-            )
-            connection.commit()
-            return max(0, int(cursor.rowcount))
+        return self._delivery_repository.purge_acknowledged_exports_before(
+            compressor_id=compressor_id,
+            before_utc=before_utc,
+            limit=limit,
+        )
 
     def delivery_settings(self) -> dict[str, str]:
         """Return persisted non-secret remote-delivery settings."""
 
-        with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT key, value FROM delivery_settings ORDER BY key"
-            ).fetchall()
-        return {str(row["key"]): str(row["value"]) for row in rows}
+        return self._delivery_repository.delivery_settings()
 
     def save_delivery_settings(self, settings: dict[str, Any]) -> None:
         """Persist non-secret delivery settings in the local SQLite database."""
 
-        now = utc_now()
-        with self._connect() as connection:
-            for key, value in settings.items():
-                connection.execute(
-                    """
-                    INSERT INTO delivery_settings(key, value, updated_at_utc)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET
-                        value=excluded.value,
-                        updated_at_utc=excluded.updated_at_utc
-                    """,
-                    (str(key), str(value), now),
-                )
-            connection.commit()
+        self._delivery_repository.save_delivery_settings(settings)
 
     def latest_observations(
         self,
