@@ -4,14 +4,15 @@ import { CircleAlert, TriangleAlert, X } from '@lucide/vue'
 import { api, type Catalog, type CounterHistoryEvent, type DeliveryStatus, type DiscreteHistoryEvent, type DiscreteHistoryPayload, type HistoryPayload, type Observation, type RegisterDefinition, type Snapshot } from './api'
 import logoUrl from './assets/sullairlink_logo.png'
 import DeliverySettings from './components/DeliverySettings.vue'
+import DriveDiagnostics from './components/DriveDiagnostics.vue'
 import RegisterExplorer from './components/RegisterExplorer.vue'
 import { useSoftwareUpdates } from './composables/useSoftwareUpdates'
 
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
-type View = 'overview' | 'alarms' | 'trends' | 'events' | 'registers' | 'settings'
+type View = 'overview' | 'alarms' | 'trends' | 'events' | 'drive' | 'registers' | 'settings'
 type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'delivery' | 'updates'
-const views: View[] = ['overview', 'alarms', 'events', 'trends', 'registers', 'settings']
+const views: View[] = ['overview', 'alarms', 'trends', 'events', 'drive', 'registers', 'settings']
 const settingsSections: { key: SettingsSection; label: string }[] = [
   { key: 'equipment', label: 'Equipment' },
   { key: 'collection', label: 'Data collection' },
@@ -82,6 +83,7 @@ const pageInfo: Record<View, [string, string]> = {
   alarms: ['Alarm summary', 'Active abnormal conditions and communication status'],
   trends: ['Trends', 'Recorded numeric history for selected metrics'],
   events: ['Events', 'Recorded state, mode, and fault transitions'],
+  drive: ['Drive diagnostics', 'Read-only VFD values and register verification'],
   registers: ['Register explorer', 'Catalog reference and pilot tracking scope'],
   settings: ['Settings', 'Equipment, data collection, display, alarms, data export, and software updates'],
 }
@@ -685,6 +687,12 @@ onBeforeUnmount(() => {
         :fast-interval-seconds="settings.collection.fast_interval_seconds"
         :counter-interval-seconds="settings.collection.counter_interval_seconds"
         @select="openRegister"
+      />
+      <DriveDiagnostics
+        v-if="view === 'drive'"
+        :registers="catalog.registers"
+        :display-names="operatorLabels"
+        :time-zone="displaySettings.timeZone"
       />
       <section v-if="view === 'alarms'"><div class="card"><div class="section-head"><div><div class="eyebrow">Level 1 alarm summary</div><h2>Active abnormal conditions</h2></div><span class="pill" :class="alarmItems.length ? 'alarm' : 'ok'">{{ alarmItems.length ? `${alarmItems.length} active` : 'No active warnings, faults, or communication failures' }}</span></div><div v-if="alarmItems.length" class="alarm-list"><div v-for="item in alarmItems" :key="`${item.title}:${item.detail}`" class="alarm-row" :class="item.severity"><span class="alarm-symbol"><CircleAlert v-if="item.severity === 'critical'" :size="16" :stroke-width="2" aria-hidden="true" /><TriangleAlert v-else :size="16" :stroke-width="2" aria-hidden="true" /></span><div><strong>{{ item.title }}</strong><p>{{ item.detail }}</p><small>Review controller communication and the source register before taking action.</small></div></div></div><div v-else class="empty"><h3>Normal monitoring state</h3><p>No controller fault or communication failure is currently reported.</p></div></div></section>
       <section v-if="view === 'overview'">

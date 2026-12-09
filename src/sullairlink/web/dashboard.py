@@ -206,6 +206,95 @@ def register_preview_payload(identifier):
             client.close()
 
 
+def drive_diagnostics_payload():
+    """Read the scan-derived VSD points once for the Drive diagnostics page.
+
+    These points are intentionally excluded from scheduled collection. A single
+    short-lived request keeps verification on demand and reuses one Modbus
+    connection, while the shared lock prevents overlap with the collector.
+    """
+
+    definitions = sorted(
+        (
+            register
+            for register in ALL_REGISTERS
+            if register.category == 'undocumented_vfd_status'
+        ),
+        key=lambda register: register.address,
+    )
+    rows = [
+        {
+            'key': register.key,
+            'tag': register.tag,
+            'description': register.description,
+            'documented_address': register.address,
+            'wire_address': register.wire_address,
+            'function_code': register.function_code,
+            'count': register.width,
+            'unit': register.unit or '',
+            'implementation_status': register.implementation_status,
+            'notes': register.notes,
+            'raw': None,
+            'value': None,
+            'connected': False,
+            'read_at_utc': None,
+            'error': None,
+        }
+        for register in definitions
+    ]
+    if not rows:
+        return {'connected': False, 'registers': rows, 'error': 'No VSD diagnostic registers are cataloged.'}
+    if any(row['function_code'] != 4 for row in rows):
+        for row in rows:
+            if row['function_code'] != 4:
+                row['error'] = f"Function code is not validated for {row['key']}"
+        rows = [row for row in rows if row['function_code'] == 4 or row['error']]
+
+    client = None
+    with read_lock:
+        try:
+            client = ModbusTcpClient(
+                host=CONFIG.compressor_ip,
+                port=CONFIG.modbus_port,
+                timeout=2,
+                retries=0,
+            )
+            if not client.connect():
+                for row in rows:
+                    row['error'] = 'TCP connection failed'
+                return {'connected': False, 'registers': rows}
+
+            for row in rows:
+                if row['function_code'] != 4:
+                    continue
+                try:
+                    response = client.read_input_registers(
+                        address=row['wire_address'],
+                        count=row['count'],
+                        device_id=CONFIG.device_id,
+                    )
+                    if response.isError():
+                        row['error'] = str(response)
+                        continue
+                    raw = list(response.registers)
+                    definition = get_register(row['key'])
+                    row['raw'] = raw[0] if row['count'] == 1 else raw
+                    row['value'] = definition.decode(raw)
+                    row['connected'] = True
+                    row['read_at_utc'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+                except Exception as exc:
+                    row['error'] = f'{type(exc).__name__}: {exc}'
+            return {'connected': True, 'registers': rows}
+        except Exception as exc:
+            for row in rows:
+                if row['error'] is None:
+                    row['error'] = f'{type(exc).__name__}: {exc}'
+            return {'connected': False, 'registers': rows}
+        finally:
+            if client is not None:
+                client.close()
+
+
 def _add_history_gap_markers(
     observations, offline_intervals, *, gap_threshold_seconds, counter_events=()
 ):
@@ -624,7 +713,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             path = parsed.path
-            if path in ('/', '/overview', '/alarms', '/trends', '/registers', '/diagnostics', '/identity', '/settings', '/delivery', '/updates'):
+            if path in ('/', '/overview', '/alarms', '/trends', '/events', '/drive', '/registers', '/diagnostics', '/identity', '/settings', '/delivery', '/updates'):
                 payload = APP_HTML.encode('utf-8')
                 content_type = 'text/html; charset=utf-8'
             elif path.startswith('/assets/'):
@@ -642,6 +731,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/register-preview':
                 key = parse_qs(parsed.query).get('key', [''])[0]
                 payload = json.dumps(register_preview_payload(key)).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/drive-diagnostics':
+                payload = json.dumps(drive_diagnostics_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/history':
                 query = parse_qs(parsed.query)

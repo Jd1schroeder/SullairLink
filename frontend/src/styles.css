@@ -304,6 +304,11 @@ h2 {
   color: var(--text);
   font-size: 14px;
 }
+.table-filter input,
+.table-filter select {
+  padding: 8px 10px;
+  line-height: 20px;
+}
 .table-wrap {
   overflow: auto;
   max-height: min(68vh, 760px);
