@@ -38,7 +38,26 @@ export type RegisterDefinition = {
 }
 
 export type Catalog = { registers: RegisterDefinition[]; summary?: Record<string, unknown> }
-export type Observation = { captured_at_utc: string; decoded_numeric?: number | null; unit?: string; status?: string }
+export type Observation = {
+  captured_at_utc: string
+  decoded_numeric?: number | null
+  unit?: string
+  status?: string
+  source?: string
+  sample_count?: number
+  source_point_count?: number
+  bucket_seconds?: number
+}
+export type HistoryPayload = {
+  register_key?: string | null
+  observations: Observation[]
+  range?: { start_utc: string; end_utc: string }
+  point_count?: number
+  represented_sample_count?: number
+  resolution_seconds?: number | null
+  downsampled?: boolean
+  error?: string
+}
 export type DeliveryStatus = {
   enabled?: boolean
   configured?: boolean

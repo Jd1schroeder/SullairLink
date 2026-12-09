@@ -71,6 +71,8 @@ COUNTER_FIELDS: list[Field] = [
     if point.poll_group == "counter"
 ]
 
+ACKNOWLEDGED_EXPORT_RETENTION_DAYS = 30
+
 
 @dataclass(frozen=True, slots=True)
 class CollectorConfig:
@@ -119,6 +121,7 @@ class PollingCollector:
         self._last_history_recorded_at: dict[str, float] = {}
         self._last_history_connection_state: dict[str, bool] = {}
         self._last_retention_purge_at = 0.0
+        self._last_export_purge_at = 0.0
         self._snapshot: dict[str, Any] = {
             "connected": False,
             "time": None,
@@ -614,6 +617,7 @@ class PollingCollector:
                         self._snapshot["delivery_error"] = f"{type(exc).__name__}: {exc}"
             if recording_enabled:
                 self._purge_history_if_due()
+        self._purge_acknowledged_exports_if_due()
 
     def _history_is_due(self, *, poll_group: str, connected: bool) -> bool:
         """Throttle durable history independently from live display polling."""
@@ -661,6 +665,24 @@ class PollingCollector:
             raw_before_utc=raw_cutoff,
         )
         self._last_retention_purge_at = now
+
+    def _purge_acknowledged_exports_if_due(self) -> None:
+        """Bound local outbox storage without discarding undelivered events."""
+
+        now = time.monotonic()
+        if now - self._last_export_purge_at < 3600.0:
+            return
+        if self.compressor_id is None:
+            return
+        cutoff = (
+            datetime.now(timezone.utc)
+            - timedelta(days=ACKNOWLEDGED_EXPORT_RETENTION_DAYS)
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        self.database.purge_acknowledged_exports_before(
+            compressor_id=self.compressor_id,
+            before_utc=cutoff,
+        )
+        self._last_export_purge_at = now
 
 
 __all__ = [

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleAlert, TriangleAlert, X } from '@lucide/vue'
-import { api, type Catalog, type DeliveryStatus, type Observation, type RegisterDefinition, type Snapshot } from './api'
+import { api, type Catalog, type DeliveryStatus, type HistoryPayload, type Observation, type RegisterDefinition, type Snapshot } from './api'
 import logoUrl from './assets/sullairlink_logo.png'
 import OperatorTerminology from './components/OperatorTerminology.vue'
 import DeliverySettings from './components/DeliverySettings.vue'
@@ -31,6 +31,10 @@ const history = ref<Observation[]>([])
 const historyCounts = ref<Record<string, number>>({})
 const historyError = ref('')
 const historyLoading = ref(false)
+const historyRange = ref<{ start_utc: string; end_utc: string } | null>(null)
+const historyResolutionSeconds = ref<number | null>(null)
+const historyRepresentedSamples = ref(0)
+const historyDownsampled = ref(false)
 const selected = ref<RegisterDefinition | null>(null)
 const livePreview = ref<Record<string, any> | null>(null)
 const loading = ref(false)
@@ -131,6 +135,16 @@ const alarmItems = computed(() => [
 ])
 const trendDefinitions = computed(() => catalog.value.registers.filter((x) => (x.unit || x.metric) && (historyCounts.value[x.key] || 0) > 0))
 const trendKey = ref('')
+type TrendRange = '24h' | '7d' | '30d' | '90d' | '365d' | 'all'
+const trendRange = ref<TrendRange>('24h')
+const trendRanges: { key: TrendRange; label: string }[] = [
+  { key: '24h', label: 'Last 24 hours' },
+  { key: '7d', label: 'Last 7 days' },
+  { key: '30d', label: 'Last 30 days' },
+  { key: '90d', label: 'Last 90 days' },
+  { key: '365d', label: 'Last 365 days' },
+  { key: 'all', label: 'All retained history' },
+]
 const trendDefinition = computed(() => trendDefinitions.value.find((x) => x.key === trendKey.value))
 const trendDisplayUnit = computed(() => {
   const unit = (trendDefinition.value?.unit || '').trim()
@@ -142,6 +156,12 @@ const historyCoverage = computed(() => {
   const earliest = Math.min(...times)
   const latest = Math.max(...times)
   return `${formatTimestamp(new Date(earliest).toISOString())} to ${formatTimestamp(new Date(latest).toISOString())}`
+})
+const historyResolutionLabel = computed(() => {
+  if (historyDownsampled.value && historyResolutionSeconds.value) {
+    return `Averaged into ~${formatDuration(historyResolutionSeconds.value)} bins from ${historyRepresentedSamples.value.toLocaleString()} readings`
+  }
+  return `${history.value.length.toLocaleString()} points in selected range`
 })
 const liveMetrics = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'metric'))
 const operationCounters = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'counter'))
@@ -177,6 +197,28 @@ function formatTimestamp(value: unknown) {
     return new Intl.DateTimeFormat('en-US', { ...options, timeZone: displaySettings.value.timeZone }).format(date)
   } catch {
     return new Intl.DateTimeFormat('en-US', options).format(date)
+  }
+}
+function formatDuration(seconds: number) {
+  if (seconds < 60) return `${seconds}s`
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`
+  if (seconds < 86400) return `${Math.round(seconds / 3600)}h`
+  return `${Math.round(seconds / 86400)}d`
+}
+function selectedHistoryRange() {
+  const end = Date.now()
+  const retentionDays = Math.max(1, Number(settings.value.retention_days) || 365)
+  const durationMs: Record<TrendRange, number> = {
+    '24h': 24 * 60 * 60 * 1000,
+    '7d': 7 * 24 * 60 * 60 * 1000,
+    '30d': 30 * 24 * 60 * 60 * 1000,
+    '90d': 90 * 24 * 60 * 60 * 1000,
+    '365d': 365 * 24 * 60 * 60 * 1000,
+    all: retentionDays * 24 * 60 * 60 * 1000,
+  }
+  return {
+    start_utc: new Date(end - durationMs[trendRange.value]).toISOString(),
+    end_utc: new Date(end).toISOString(),
   }
 }
 function isValidTimeZone(value: unknown): value is string {
@@ -345,18 +387,28 @@ async function saveOperatorLabels() {
 }
 async function loadHistory() {
   const requestId = ++historyRequestId
-  if (!trendKey.value) { history.value = []; historyError.value = ''; historyLoading.value = false; return }
+  if (!trendKey.value) { history.value = []; historyError.value = ''; historyLoading.value = false; historyRange.value = null; return }
   historyLoading.value = true
   historyError.value = ''
+  const requestedRange = selectedHistoryRange()
   try {
-    const result = await api<{ observations: Observation[]; error?: string }>(`/api/history?key=${encodeURIComponent(trendKey.value)}`)
+    const query = new URLSearchParams({ key: trendKey.value, start: requestedRange.start_utc, end: requestedRange.end_utc })
+    const result = await api<HistoryPayload>(`/api/history?${query.toString()}`)
     if (requestId !== historyRequestId) return
     history.value = result.observations || []
     historyError.value = result.error || ''
+    historyRange.value = result.range || requestedRange
+    historyResolutionSeconds.value = result.resolution_seconds ?? null
+    historyRepresentedSamples.value = result.represented_sample_count || 0
+    historyDownsampled.value = Boolean(result.downsampled)
   } catch (error) {
     if (requestId !== historyRequestId) return
     history.value = []
     historyError.value = String(error)
+    historyRange.value = requestedRange
+    historyResolutionSeconds.value = null
+    historyRepresentedSamples.value = 0
+    historyDownsampled.value = false
   } finally {
     if (requestId === historyRequestId) historyLoading.value = false
   }
@@ -472,13 +524,14 @@ onBeforeUnmount(() => {
       <section v-else-if="view === 'trends'">
         <div v-if="trendDefinitions.length" class="toolbar trend-toolbar">
           <label class="trend-select-label">Trend metric<select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ item.description || item.key }}</option></select></label>
+          <label class="trend-select-label">Time range<select v-model="trendRange" @change="loadHistory"><option v-for="item in trendRanges" :key="item.key" :value="item.key">{{ item.label }}</option></select></label>
           <button type="button" @click="loadHistory" :disabled="historyLoading">{{ historyLoading ? 'Loading history…' : 'Refresh history' }}</button>
           <span class="pill" aria-live="polite">{{ historyCounts[trendKey] || 0 }} available samples</span>
         </div>
         <div v-if="trendDefinitions.length" class="card trend-card">
           <div class="section-head trend-section-head">
-            <div><h2>{{ trendDefinition?.description || 'Trend' }}</h2><p class="muted">Loaded range: {{ historyCoverage }}</p></div>
-            <div class="trend-summary"><span class="pill">{{ trendDisplayUnit }}</span><span class="muted">{{ history.length }} displayed samples</span></div>
+            <div><h2>{{ trendDefinition?.description || 'Trend' }}</h2><p class="muted">Requested: {{ historyRange ? `${formatTimestamp(historyRange.start_utc)} to ${formatTimestamp(historyRange.end_utc)}` : '—' }} · Returned: {{ historyCoverage }}</p></div>
+            <div class="trend-summary"><span class="pill">{{ trendDisplayUnit }}</span><span class="muted">{{ historyResolutionLabel }}</span></div>
           </div>
           <div v-if="historyError" class="notice" role="alert">{{ historyError }}</div>
           <TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" :time-zone="displaySettings.timeZone" />

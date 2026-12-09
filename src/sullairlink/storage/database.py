@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import sqlite3
 from typing import Any, Generator, Iterable
@@ -48,6 +49,18 @@ def _timestamp(value: datetime | str | None) -> str:
             "+00:00", "Z"
         )
     return value
+
+
+def _parse_utc_timestamp(value: str, *, field_name: str) -> datetime:
+    """Parse an offset-aware ISO timestamp and normalize it to UTC."""
+
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be an ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"{field_name} must include a UTC offset")
+    return parsed.astimezone(timezone.utc)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +262,10 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_compressor_time
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_observation
 ON telemetry_outbox(observation_id);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_acknowledged
+    ON telemetry_outbox(compressor_id, acknowledged_at_utc, id)
+    WHERE status='acknowledged';
 
 CREATE TABLE IF NOT EXISTS delivery_settings (
     key TEXT PRIMARY KEY,
@@ -940,6 +957,35 @@ class SullairDatabase:
             summary["total"] += count
         return summary
 
+    def purge_acknowledged_exports_before(
+        self,
+        *,
+        compressor_id: int,
+        before_utc: str,
+        limit: int = 10_000,
+    ) -> int:
+        """Delete a bounded batch of old acknowledged outbox payloads only."""
+
+        limit = max(1, min(int(limit), 50_000))
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM telemetry_outbox
+                WHERE id IN (
+                    SELECT id
+                    FROM telemetry_outbox
+                    WHERE compressor_id=?
+                      AND status='acknowledged'
+                      AND acknowledged_at_utc < ?
+                    ORDER BY acknowledged_at_utc, id
+                    LIMIT ?
+                )
+                """,
+                (compressor_id, _timestamp(before_utc), limit),
+            )
+            connection.commit()
+            return max(0, int(cursor.rowcount))
+
     def delivery_settings(self) -> dict[str, str]:
         """Return persisted non-secret remote-delivery settings."""
 
@@ -998,8 +1044,116 @@ class SullairDatabase:
         compressor_id: int,
         register_key: str | None = None,
         limit: int = 500,
+        start_utc: str | None = None,
+        end_utc: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return recent raw samples plus older hourly rollup samples."""
+        """Return recent samples or bounded, time-bucketed range history."""
+
+        if (start_utc is None) != (end_utc is None):
+            raise ValueError("Both start_utc and end_utc are required for range history")
+
+        if start_utc is not None and end_utc is not None:
+            start = _parse_utc_timestamp(start_utc, field_name="start_utc")
+            end = _parse_utc_timestamp(end_utc, field_name="end_utc")
+            if end <= start:
+                raise ValueError("end_utc must be later than start_utc")
+
+            limit = max(2, min(int(limit), 5_000))
+            duration_seconds = (end - start).total_seconds()
+            bucket_seconds = max(1, math.ceil((duration_seconds + 2) / limit))
+            start_iso = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            end_iso = end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            start_epoch = int(start.timestamp())
+            indexed_start = datetime.fromtimestamp(
+                start_epoch - 2, timezone.utc
+            ).isoformat(timespec="seconds").replace("+00:00", "Z")
+            indexed_end = datetime.fromtimestamp(
+                int(end.timestamp()) + 3, timezone.utc
+            ).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+            query = """
+                WITH history_points AS (
+                    SELECT
+                        o.captured_at_utc,
+                        o.decoded_numeric,
+                        1 AS represented_count,
+                        o.compressor_id,
+                        o.register_definition_id
+                    FROM register_observations o
+                    WHERE o.compressor_id=?
+                      AND o.decoded_numeric IS NOT NULL
+                    UNION ALL
+                    SELECT
+                        r.bucket_start_utc AS captured_at_utc,
+                        r.average_numeric AS decoded_numeric,
+                        r.sample_count AS represented_count,
+                        r.compressor_id,
+                        r.register_definition_id
+                    FROM metric_rollups r
+                    WHERE r.compressor_id=?
+                      AND r.average_numeric IS NOT NULL
+                ), selected_points AS (
+                    SELECT
+                        h.captured_at_utc,
+                        h.decoded_numeric,
+                        h.represented_count,
+                        h.register_definition_id
+                    FROM history_points h
+                    JOIN register_definitions d ON d.id=h.register_definition_id
+                    WHERE h.captured_at_utc >= ?
+                      AND h.captured_at_utc < ?
+                      AND julianday(h.captured_at_utc) >= julianday(?)
+                      AND julianday(h.captured_at_utc) < julianday(?)
+                      AND (? IS NULL OR d.register_key=?)
+                ), bucketed AS (
+                    SELECT
+                        CAST(
+                            (CAST(strftime('%s', captured_at_utc) AS INTEGER) - ?) / ?
+                            AS INTEGER
+                        ) AS bucket_index,
+                        decoded_numeric,
+                        represented_count
+                    FROM selected_points
+                )
+                SELECT
+                    CASE WHEN bucket_index=0 THEN ? ELSE
+                        strftime(
+                            '%Y-%m-%dT%H:%M:%SZ',
+                            ? + bucket_index * ?,
+                            'unixepoch'
+                        )
+                    END AS captured_at_utc,
+                    SUM(decoded_numeric * represented_count)
+                        / SUM(represented_count) AS decoded_numeric,
+                    SUM(represented_count) AS sample_count,
+                    COUNT(*) AS source_point_count,
+                    ? AS bucket_seconds,
+                    'range_bucket' AS source
+                FROM bucketed
+                GROUP BY bucket_index
+                ORDER BY bucket_index
+                LIMIT ?
+            """
+            params: list[Any] = [
+                compressor_id,
+                compressor_id,
+                indexed_start,
+                indexed_end,
+                start_iso,
+                end_iso,
+                register_key,
+                register_key,
+                start_epoch,
+                bucket_seconds,
+                start_iso,
+                start_epoch,
+                bucket_seconds,
+                bucket_seconds,
+                limit,
+            ]
+            with self._connect() as connection:
+                rows = connection.execute(query, params).fetchall()
+            return [dict(row) for row in rows]
 
         query = """
             SELECT h.*, d.register_key, d.tag, d.description, d.metric

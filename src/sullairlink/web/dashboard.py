@@ -198,18 +198,43 @@ def register_preview_payload(identifier):
             client.close()
 
 
-def history_payload(register_key=None):
-    """Return recorded SQLite observations for a trend view."""
+def history_payload(register_key=None, start_utc=None, end_utc=None):
+    """Return bounded, time-bucketed SQLite history for a trend range."""
+
+    if start_utc is None and end_utc is None:
+        end = datetime.now(timezone.utc)
+        start_utc = (end - timedelta(
+            days=int(COLLECTOR.collection_settings()['history_retention_days'])
+        )).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        end_utc = end.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
     if COLLECTOR.compressor_id is None:
         return {'register_key': register_key, 'observations': [],
                 'error': 'Collector has not initialized a compressor record'}
+    observations = DATABASE.history_observations(
+        compressor_id=COLLECTOR.compressor_id,
+        register_key=register_key or None,
+        limit=2000,
+        start_utc=start_utc,
+        end_utc=end_utc,
+    )
+    represented_sample_count = sum(
+        int(observation.get('sample_count', 1))
+        for observation in observations
+    )
     return {
         'register_key': register_key,
-        'observations': DATABASE.history_observations(
-            compressor_id=COLLECTOR.compressor_id,
-            register_key=register_key or None,
-            limit=500,
+        'observations': observations,
+        'range': {'start_utc': start_utc, 'end_utc': end_utc},
+        'point_count': len(observations),
+        'represented_sample_count': represented_sample_count,
+        'resolution_seconds': (
+            int(observations[0]['bucket_seconds']) if observations else None
+        ),
+        'downsampled': any(
+            int(observation.get('source_point_count', 1)) > 1
+            or int(observation.get('sample_count', 1)) > 1
+            for observation in observations
         ),
     }
 
@@ -462,8 +487,18 @@ class Handler(BaseHTTPRequestHandler):
                 payload = json.dumps(register_preview_payload(key)).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/history':
-                key = parse_qs(parsed.query).get('key', [''])[0] or None
-                payload = json.dumps(history_payload(key)).encode('utf-8')
+                query = parse_qs(parsed.query)
+                key = query.get('key', [''])[0] or None
+                try:
+                    history = history_payload(
+                        key,
+                        query.get('start', [None])[0],
+                        query.get('end', [None])[0],
+                    )
+                except ValueError as error:
+                    self.send_error(400, str(error))
+                    return
+                payload = json.dumps(history).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/history-available':
                 payload = json.dumps(history_available_payload()).encode('utf-8')

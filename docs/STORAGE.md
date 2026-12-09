@@ -30,6 +30,16 @@ window expires; the collector purges expired history once per hour. If the
 compressor is offline, the next due poll is recorded with
 `connection_state = 'offline'` so connection history remains visible.
 
+Trend requests accept a UTC start and end time. The dashboard offers 24-hour,
+7-day, 30-day, 90-day, 365-day, and all-retained-history ranges. Each response
+is bounded to at most 2,000 time buckets spanning the requested interval;
+readings within each bucket are combined using a sample-count-weighted average
+and the UI reports the effective bucket width and represented reading count.
+This keeps older history reachable without returning only the latest rows.
+It is still a lossy overview: averages can hide within-bucket extrema, so use
+raw history for detailed analysis and do not interpret bucket averages as
+instantaneous readings.
+
 The live dashboard includes a `Database logging` toggle. Turning it off keeps
 Modbus polling and configured remote export active but skips local poll-run
 and register-observation inserts. The setting is runtime-only and defaults to

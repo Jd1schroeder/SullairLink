@@ -142,6 +142,29 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue(snapshot['polls']['counters']['connected'])
             self.assertEqual(snapshot['time'], snapshot['polls']['process_status']['time'])
 
+    def test_acknowledged_exports_are_pruned_when_history_recording_is_disabled(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(directory / 'sullairlink.sqlite3')
+            collector = PollingCollector(database)
+            collector.prepare_storage()
+            collector.set_recording_enabled(False)
+            database.enqueue_export(
+                event_id='old-ack',
+                compressor_id=collector.compressor_id,
+                payload={'id': 'old-ack'},
+                captured_at_utc='2020-01-01T00:00:00.000Z',
+            )
+            database.update_export_delivery(
+                event_id='old-ack', status='acknowledged',
+                acknowledged_at_utc='2020-01-01T00:00:00.000Z',
+            )
+            collector._record_and_update(
+                poll_group='fast', started='2026-12-08T00:00:00Z',
+                connected=True, poll_error=None, observations=[],
+            )
+
+            self.assertEqual(database.export_summary()['total'], 0)
+
     def test_collector_failure_is_recorded_and_later_cycle_clears_it(self):
         collector = PollingCollector(SullairDatabase(Path('.tmp') / 'unused.sqlite3'))
 

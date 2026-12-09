@@ -3,6 +3,7 @@ import sqlite3
 import shutil
 import unittest
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 import uuid
 
 from sullairlink.registers.catalog import get_register
@@ -112,6 +113,43 @@ class DatabaseTests(unittest.TestCase):
                 "attempt_count": 1,
                 "remote_record_id": "remote-42",
             })
+
+    def test_acknowledged_export_purge_preserves_recent_and_undelivered_events(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            compressor_id = database.ensure_compressor()
+            for event_id, status, acknowledged_at in (
+                ("old-ack", "acknowledged", "2020-01-01T00:00:00.000Z"),
+                ("recent-ack", "acknowledged", "2026-12-07T00:00:00.000Z"),
+                ("pending", "pending", None),
+                ("failed", "failed", None),
+            ):
+                database.enqueue_export(
+                    event_id=event_id,
+                    compressor_id=compressor_id,
+                    payload={"id": event_id},
+                    captured_at_utc="2020-01-01T00:00:00.000Z",
+                )
+                if status != "pending":
+                    database.update_export_delivery(
+                        event_id=event_id,
+                        status=status,
+                        acknowledged_at_utc=acknowledged_at,
+                    )
+
+            deleted = database.purge_acknowledged_exports_before(
+                compressor_id=compressor_id,
+                before_utc="2026-11-08T00:00:00.000Z",
+            )
+            with database._connect() as connection:
+                remaining = {
+                    str(row[0]) for row in connection.execute(
+                        "SELECT event_id FROM telemetry_outbox"
+                    )
+                }
+            self.assertEqual(deleted, 1)
+            self.assertEqual(remaining, {"recent-ack", "pending", "failed"})
 
     def test_initialize_adds_retry_time_to_existing_outbox(self):
         with self.database_fixture() as directory:
@@ -257,6 +295,70 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(database.history_counts(compressor_id=compressor_id)[
                 "package_discharge_pressure"
             ], 2)
+
+    def test_range_history_covers_more_than_500_samples_with_bounded_time_buckets(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            start = datetime(2020, 1, 1, tzinfo=timezone.utc)
+            observations: list[RegisterObservation] = []
+            for index in range(-1, 1202):
+                captured = start + timedelta(minutes=index)
+                observations.append(RegisterObservation(
+                    register_key="package_discharge_pressure",
+                    raw_words=(index + 2,),
+                    decoded_numeric=float(index + 2),
+                    captured_at_utc=captured.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                ))
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="fast",
+                source="test",
+                connection_state="connected",
+                observations=observations,
+                started_at_utc=start.isoformat(),
+                finished_at_utc=(start + timedelta(minutes=1202)).isoformat(),
+            )
+
+            history = database.history_observations(
+                compressor_id=compressor_id,
+                register_key="package_discharge_pressure",
+                start_utc=start.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                end_utc=(start + timedelta(minutes=1201)).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                limit=100,
+            )
+
+            self.assertGreater(len(observations) - 2, 500)
+            self.assertLessEqual(len(history), 100)
+            self.assertEqual(sum(row["sample_count"] for row in history), 1201)
+            self.assertEqual(sum(row["source_point_count"] for row in history), 1201)
+            self.assertEqual(history[0]["captured_at_utc"], "2020-01-01T00:00:00.000Z")
+            self.assertGreater(history[-1]["captured_at_utc"], "2020-01-01T00:00:00.000Z")
+            self.assertTrue(all(row["source"] == "range_bucket" for row in history))
+            self.assertTrue(all(row["bucket_seconds"] > 0 for row in history))
+
+    def test_range_history_requires_valid_ordered_offset_aware_bounds(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            compressor_id = database.ensure_compressor()
+            with self.assertRaisesRegex(ValueError, "Both start_utc and end_utc"):
+                database.history_observations(compressor_id=compressor_id, start_utc="2020-01-01T00:00:00Z")
+            with self.assertRaisesRegex(ValueError, "UTC offset"):
+                database.history_observations(
+                    compressor_id=compressor_id,
+                    start_utc="2020-01-01T00:00:00",
+                    end_utc="2020-01-02T00:00:00Z",
+                )
+            with self.assertRaisesRegex(ValueError, "later than"):
+                database.history_observations(
+                    compressor_id=compressor_id,
+                    start_utc="2020-01-02T00:00:00Z",
+                    end_utc="2020-01-01T00:00:00Z",
+                )
 
     def test_schema_has_wal_and_foreign_keys(self):
         with self.database_fixture() as directory:

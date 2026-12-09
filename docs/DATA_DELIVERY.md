@@ -118,8 +118,13 @@ The `event_id` is stable for a completed poll, so a receiving API can safely
 deduplicate retries. Each event includes the configured compressor name,
 model, and serial number so the receiving endpoint can associate measurements
 with the physical asset. The local `telemetry_outbox` retains pending and
-failed events until delivery succeeds. Offline poll events have an empty
-`measurements` list and include the poll error and connection state.
+failed events until delivery succeeds. Acknowledged payloads are retained for
+30 days and then removed by the collector's hourly cleanup. Cleanup also runs
+when local history recording is disabled. A prolonged endpoint outage can
+still grow the pending/failed queue; these events are deliberately preserved
+for retry, so monitor available disk space and queue health. Offline poll
+events have an empty `measurements` list and include the poll error and
+connection state.
 
 ## Supabase pilot ingestion contract
 
@@ -141,20 +146,20 @@ a JSONB array and a time index on compressor serial number and capture time.
 SullairLink sends the batch envelope it already produces. The Edge Function
 maps each event as follows:
 
-| Supabase column | Source event field |
-|-----------------|--------------------|
-| `event_id` | `event_id` |
-| `schema_version` | `schema` |
+| Supabase column            | Source event field         |
+|----------------------------|----------------------------|
+| `event_id`                 | `event_id`                 |
+| `schema_version`           | `schema`                   |
 | `compressor_serial_number` | `compressor.serial_number` |
-| `compressor_name` | `compressor.name` |
-| `compressor_model` | `compressor.model` |
-| `captured_at_utc` | `captured_at_utc` |
-| `poll_group` | `poll.group` |
-| `connection_state` | `poll.connection_state` |
-| `poll_started_at_utc` | `poll.started_at_utc` |
-| `poll_finished_at_utc` | `poll.finished_at_utc` |
-| `poll_error` | `poll.error` |
-| `measurements` | `measurements` |
+| `compressor_name`          | `compressor.name`          |
+| `compressor_model`         | `compressor.model`         |
+| `captured_at_utc`          | `captured_at_utc`          |
+| `poll_group`               | `poll.group`               |
+| `connection_state`         | `poll.connection_state`    |
+| `poll_started_at_utc`      | `poll.started_at_utc`      |
+| `poll_finished_at_utc`     | `poll.finished_at_utc`     |
+| `poll_error`               | `poll.error`               |
+| `measurements`             | `measurements`             |
 
 Example request body received by the function:
 
