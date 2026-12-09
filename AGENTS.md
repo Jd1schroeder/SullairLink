@@ -7,6 +7,11 @@ Use that skill for all dashboard, SCADA, operator-display, trend, alarm,
 register-detail, and industrial HMI work. Keep the interface read-only unless
 the task explicitly authorizes controller write commands.
 
+Use `.codex/skills/time-series-reliability/SKILL.md` for time-series
+collection, SQLite history, retention, trend-data semantics, rollups, and
+telemetry delivery. Load its mathematical or historian-compression reference
+when those details apply.
+
 Project conventions:
 
 - Keep Python package code under `src/sullairlink/`.

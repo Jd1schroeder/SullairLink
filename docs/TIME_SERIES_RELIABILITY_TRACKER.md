@@ -1,0 +1,258 @@
+# Time-Series Reliability Findings Tracker
+
+This document tracks the eight findings from the time-series audit against
+`.codex/skills/time-series-reliability/SKILL.md`. Findings remain **Open** until
+their acceptance criteria are implemented and verified. Severity reflects
+operational impact in the current read-only HMI; it is not a safety or
+regulatory certification.
+
+**Audit baseline:** 2026-12-08. Recheck each finding against the current
+implementation before beginning work; code locations may move.
+
+## Status Summary
+
+| # | Finding | Priority | Status |
+|---|---|---|---|
+| 1 | Trend history is limited to 500 samples | High | Complete |
+| 2 | Trends bridge missing samples and outages | High | Open |
+| 3 | Rollup trends hide extrema and imply point timestamps | High | Open |
+| 4 | Structured fault/mode/state history is not retained long term | Medium-high | Open |
+| 5 | Disabling local recording suspends history cleanup | Medium | Open |
+| 6 | Retention cleanup is unbounded for large backlogs | Medium | Open |
+| 7 | Counter resets and rollovers are not identified | Medium | Open |
+| 8 | Timestamp strings are not normalized or validated | Low-medium | Open |
+
+## Findings
+
+### 1. Trend history is limited to 500 samples
+
+**Priority:** High  
+**Status:** Complete  
+**Evidence:** `src/sullairlink/web/dashboard.py` (`history_payload`, currently
+passes `limit=500`); `src/sullairlink/storage/database.py`
+(`history_observations`, applies a caller-provided limit). The default history
+interval is 30 seconds in `src/sullairlink/collection/collector.py`.
+
+**Impact:** At the default history interval, 500 samples cover about 4 hours
+and 10 minutes per metric. The application retains raw numeric observations
+for 30 days and rollups for up to 365 days, but the trend endpoint cannot
+return the complete history or let the operator choose a time range.
+
+**Acceptance criteria:**
+
+- [x] The trend API supports an explicit time range or equivalent pagination
+      so the operator can retrieve history older than the latest 500 points.
+- [x] Large ranges use a documented, bounded response strategy that preserves
+      useful time coverage rather than silently returning only the newest rows.
+- [x] The UI displays the requested range, actual returned range, and any
+      downsampling or rollup resolution used.
+- [x] Tests cover a history longer than 500 samples and verify that older
+      requested data is reachable.
+
+**Completion evidence:** The API accepts UTC start/end bounds and returns at
+most 2,000 time buckets across the requested interval, using a
+sample-count-weighted average per bucket. The UI offers 24-hour, 7-day,
+30-day, 90-day, 365-day, and all-retained-history ranges and displays the
+requested/returned coverage and bucket resolution. `tests/test_database.py`
+covers a 1,201-reading history with a 100-bucket cap; `tests/test_dashboard_ui.py`
+verifies range parameters reach the history API. Full Python suite: 40 tests
+passed. Frontend typecheck and production build passed.
+
+### 2. Trends bridge missing samples and outages
+
+**Priority:** High  
+**Status:** Open  
+**Evidence:** `src/sullairlink/storage/database.py`
+(`history_observations` returns numeric values); `frontend/src/components/TrendChart.vue`
+(`renderChart` maps returned rows to chart points). Offline polls have no
+numeric observations, and the trend series does not insert explicit gap
+markers. `connectNulls: false` cannot break a line when no null point exists.
+
+**Impact:** A plotted line can imply continuous process behavior across an
+offline period or a long sampling gap, although no measurements exist for
+that interval.
+
+**Acceptance criteria:**
+
+- [ ] The trend data path preserves enough poll/quality/timestamp information
+      to identify missing intervals and communication outages.
+- [ ] The chart visibly breaks the line at outages and gaps exceeding a
+      documented threshold based on the effective sampling interval.
+- [ ] Short, expected sampling jitter does not create misleading breaks; the
+      threshold behavior is explicit and tested.
+- [ ] Tests verify that a long gap produces a visible discontinuity and that
+      valid adjacent samples remain connected.
+
+**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+
+### 3. Rollup trends hide extrema and imply point timestamps
+
+**Priority:** High  
+**Status:** Open  
+**Evidence:** `src/sullairlink/storage/database.py`
+(`rollup_numeric_history_before` stores first/minimum/average/maximum/last;
+`history_observations` returns only `average_numeric` at
+`bucket_start_utc`). `frontend/src/components/TrendChart.vue` plots the returned
+values as ordinary points.
+
+**Impact:** After raw readings expire, brief highs and lows disappear from the
+trend even though the rollup table retains them. An hourly average plotted at
+the bucket start also looks like an instantaneous measurement at that time.
+
+**Acceptance criteria:**
+
+- [ ] The API retains rollup provenance, bucket start, bucket duration, and
+      the rollup statistics needed by the display.
+- [ ] The trend identifies rollup points and their time resolution.
+- [ ] The display exposes min/max (for example, as a range or band) when
+      showing aggregated history; it does not present an interval average as
+      an exact instantaneous sample.
+- [ ] Tests verify that rollup extrema and bucket metadata survive the API
+      response and are rendered or otherwise clearly communicated.
+
+**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+
+### 4. Structured fault, mode, and state history is not retained long term
+
+**Priority:** Medium-high  
+**Status:** Open  
+**Evidence:** `src/sullairlink/registers/catalog.py` decodes mode, state, and
+fault values into structured objects. `src/sullairlink/collection/collector.py`
+stores those values as `decoded_json`; `src/sullairlink/storage/database.py`
+rolls up only observations with `decoded_numeric IS NOT NULL` and purges raw
+observations at the raw-history cutoff. Current defaults are 30 raw-history
+days and 365 total-retention days. The `alarm_events` table is defined in the
+database schema, but the current code has no event writer.
+
+**Impact:** Discrete operational context is not preserved for the configured
+long-term history window. Fault and state transitions may be unavailable for
+longer-term diagnostics after the raw rows are purged.
+
+**Acceptance criteria:**
+
+- [ ] A documented retention policy is defined for discrete state, mode, and
+      fault observations/events, separately from numeric trend rollups.
+- [ ] State transitions and fault events are stored in a form that preserves
+      event time, prior/new value (where available), point identity, quality,
+      and catalog/decoder provenance.
+- [ ] Discrete codes are not averaged or otherwise treated as continuous
+      numeric signals.
+- [ ] Purge behavior follows the documented policy and does not remove events
+      before their configured expiration.
+- [ ] Tests cover transition capture, persistence across restart, retention
+      cutoffs, and repeated cleanup.
+
+**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+
+### 5. Disabling local recording suspends history cleanup
+
+**Priority:** Medium  
+**Status:** Open  
+**Evidence:** `src/sullairlink/collection/collector.py`
+(`_purge_history_if_due` is called inside the `recording_enabled` branch of
+`_record_and_update`). Acknowledged-outbox cleanup runs independently, but
+local history cleanup does not.
+
+**Impact:** Existing history can remain past its configured retention while
+local recording is disabled. Re-enabling recording may then trigger a larger
+cleanup operation.
+
+**Acceptance criteria:**
+
+- [ ] Retention cleanup continues on its scheduled cadence while local
+      recording is disabled.
+- [ ] Cleanup does not insert new observations or otherwise defeat the
+      recording toggle.
+- [ ] Tests seed expired history, disable recording, trigger the cleanup
+      cadence, and verify expired rows are handled according to policy while
+      no new history is recorded.
+
+**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+
+### 6. Retention cleanup is unbounded for large backlogs
+
+**Priority:** Medium  
+**Status:** Open  
+**Evidence:** `src/sullairlink/storage/database.py`
+(`rollup_numeric_history_before` aggregates all eligible observations in one
+query; `purge_history_before` deletes all expired rows in one transaction).
+
+**Impact:** A large existing history or a long period without cleanup can
+cause a long SQLite operation and lock contention while the collector and
+dashboard use the same local database.
+
+**Acceptance criteria:**
+
+- [ ] Cleanup work is bounded by a configurable or otherwise documented batch
+      size, or measurements demonstrate that the one-shot operation remains
+      within an agreed runtime/lock budget at the maximum supported database
+      size.
+- [ ] Repeated or interrupted cleanup is safe and does not duplicate rollups
+      or delete source observations before their rollups are committed.
+- [ ] Tests cover multi-batch catch-up, restart between batches, and
+      idempotent completion.
+- [ ] A representative scale check records cleanup duration and database
+      lock impact.
+
+**Completion evidence / notes:** _Add PR, commit, test, or measurement evidence._
+
+### 7. Counter resets and rollovers are not identified
+
+**Priority:** Medium  
+**Status:** Open  
+**Evidence:** `src/sullairlink/collection/collector.py`
+(`_decode_counter` stores the decoded cumulative counter value). No
+reset/rollover transition or counter epoch is currently recorded.
+
+**Impact:** A controller reset, rollover, replacement, or invalid read can
+make a long-term counter trend appear to move backward without explaining the
+cause. Any future derived usage/rate calculation could interpret that drop
+incorrectly.
+
+**Acceptance criteria:**
+
+- [ ] Counter semantics, register width/range, and expected rollover behavior
+      are documented for each tracked counter.
+- [ ] Reset, rollover, invalid-read, and controller-replacement cases are
+      represented explicitly; negative deltas are not silently treated as
+      consumption.
+- [ ] Trend presentation makes a counter discontinuity visible and does not
+      connect across a reset as though the counter were continuous.
+- [ ] Tests cover normal increments, reset, rollover, invalid samples, and
+      recovery after restart.
+
+**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+
+### 8. Timestamp strings are not normalized or validated
+
+**Priority:** Low-medium  
+**Status:** Open  
+**Evidence:** `src/sullairlink/storage/database.py` (`_timestamp`) converts
+`datetime` objects to UTC but returns string inputs unchanged. Internal
+collector-generated timestamps use UTC `Z` form; other callers can pass
+offset-bearing or noncanonical strings.
+
+**Impact:** SQLite history ordering and cutoff queries compare timestamp text.
+Mixed formats or offsets can therefore sort differently from chronological
+order or be included/excluded incorrectly at retention boundaries.
+
+**Acceptance criteria:**
+
+- [ ] All accepted timestamp inputs are parsed, validated, and normalized to
+      one UTC representation before persistence and comparison.
+- [ ] Invalid or ambiguous timestamps fail clearly rather than being stored
+      as if canonical.
+- [ ] The naive-datetime policy is explicit and tested.
+- [ ] Tests cover equivalent instants with different offsets, fractional
+      seconds, cutoff boundaries, and invalid strings.
+
+**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+
+## Closing a Finding
+
+Before changing a status to **Complete**, record the implementation reference
+and evidence for each acceptance criterion. Evidence may include a commit or
+pull request, focused automated tests, a measured scale result, and updated
+operator/storage documentation. If a criterion is intentionally deferred or
+rejected, record the rationale and residual operational risk rather than
+marking the finding complete.
