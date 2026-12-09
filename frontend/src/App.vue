@@ -146,9 +146,46 @@ const faultPoint = computed(() => contextPoints.value.find((item) => item.pilot_
 const faultValue = computed(() => snapshot.value.values?.[faultPoint.value?.pilot_dashboard_key || 'fault']?.value)
 const faultActive = computed(() => faultValue.value !== undefined && faultValue.value !== null && Number(faultValue.value) !== 0)
 const faultLabel = computed(() => faultActive.value ? `Fault code ${faultValue.value}` : 'No active fault')
+function warningRowsFor(register: RegisterDefinition | undefined, activeBits: number[]) {
+  if (!register) return []
+  const groupNumber = Number(register.key.slice(-1))
+  return activeBits.map((bitIndex) => {
+    const definition = register.bit_labels?.find((item) => item.bit_index === bitIndex)
+    return {
+      bitIndex,
+      warningNumber: definition?.warning_number ?? (groupNumber - 1) * 16 + bitIndex + 1,
+      groupTag: register.tag || register.key,
+      label: definition?.label || 'Unmapped warning bit',
+    }
+  })
+}
+const activeControllerWarnings = computed(() => {
+  const poll = snapshot.value.polls?.warnings
+  if (poll?.connected !== true || poll.error) return []
+  return Object.entries(snapshot.value.warnings || {}).flatMap(([key, warning]) => {
+    const register = catalog.value.registers.find((item) => item.key === key)
+    return warningRowsFor(register, warning.decoded?.active_bits || [])
+  })
+})
+const popupActiveWarnings = computed(() => {
+  if (selected.value?.category !== 'warnings') return []
+  const decoded = livePreview.value?.value
+  const activeBits = Array.isArray(decoded?.active_bits) ? decoded.active_bits as number[] : []
+  return warningRowsFor(selected.value, activeBits)
+})
 const alarmItems = computed(() => [
   ...(!connected.value && (processPollTime.value || liveReadError.value || snapshot.value.collector?.errors?.process_status) ? [{ severity: 'warning', title: connectionStatus.value.label, detail: liveReadError.value ? 'The dashboard could not refresh live controller data.' : snapshot.value.collector?.errors?.process_status ? snapshot.value.collector.errors.process_status : sampleAgeSeconds.value === null ? 'No live values can be confirmed from the controller.' : `Last process/status poll was ${sampleAgeSeconds.value} seconds ago.` }] : []),
   ...(faultActive.value ? [{ severity: 'critical', title: 'Active controller fault', detail: `Fault code ${snapshot.value.values?.fault?.value}` }] : []),
+  ...activeControllerWarnings.value.map((warning) => ({
+    severity: 'warning',
+    title: warning.label,
+    detail: `${warning.groupTag} bit ${warning.bitIndex} (warning ${warning.warningNumber}) is active.`,
+  })),
+  ...(connected.value && snapshot.value.polls?.warnings?.error ? [{
+    severity: 'warning',
+    title: 'Warning status unavailable',
+    detail: snapshot.value.polls.warnings.error,
+  }] : []),
 ])
 const trendDefinitions = computed(() => catalog.value.registers.filter((x) => (x.unit || x.metric) && (historyCounts.value[x.key] || 0) > 0))
 const trendKey = ref('')
@@ -649,7 +686,7 @@ onBeforeUnmount(() => {
         :counter-interval-seconds="settings.collection.counter_interval_seconds"
         @select="openRegister"
       />
-      <section v-if="view === 'alarms'"><div class="card"><div class="section-head"><div><div class="eyebrow">Level 1 alarm summary</div><h2>Active abnormal conditions</h2></div><span class="pill" :class="alarmItems.length ? 'alarm' : 'ok'">{{ alarmItems.length ? `${alarmItems.length} active` : 'No active alarms' }}</span></div><div v-if="alarmItems.length" class="alarm-list"><div v-for="item in alarmItems" :key="item.title" class="alarm-row" :class="item.severity"><span class="alarm-symbol"><CircleAlert v-if="item.severity === 'critical'" :size="16" :stroke-width="2" aria-hidden="true" /><TriangleAlert v-else :size="16" :stroke-width="2" aria-hidden="true" /></span><div><strong>{{ item.title }}</strong><p>{{ item.detail }}</p><small>Review controller communication and the source register before taking action.</small></div></div></div><div v-else class="empty"><h3>Normal monitoring state</h3><p>No controller fault or communication failure is currently reported.</p></div></div></section>
+      <section v-if="view === 'alarms'"><div class="card"><div class="section-head"><div><div class="eyebrow">Level 1 alarm summary</div><h2>Active abnormal conditions</h2></div><span class="pill" :class="alarmItems.length ? 'alarm' : 'ok'">{{ alarmItems.length ? `${alarmItems.length} active` : 'No active warnings, faults, or communication failures' }}</span></div><div v-if="alarmItems.length" class="alarm-list"><div v-for="item in alarmItems" :key="`${item.title}:${item.detail}`" class="alarm-row" :class="item.severity"><span class="alarm-symbol"><CircleAlert v-if="item.severity === 'critical'" :size="16" :stroke-width="2" aria-hidden="true" /><TriangleAlert v-else :size="16" :stroke-width="2" aria-hidden="true" /></span><div><strong>{{ item.title }}</strong><p>{{ item.detail }}</p><small>Review controller communication and the source register before taking action.</small></div></div></div><div v-else class="empty"><h3>Normal monitoring state</h3><p>No controller fault or communication failure is currently reported.</p></div></div></section>
       <section v-if="view === 'overview'">
         <div class="card status-card">
           <div class="section-head">
@@ -978,10 +1015,30 @@ onBeforeUnmount(() => {
             </table>
           </div>
         </details>
+        <details v-if="selected.bit_labels?.length" class="register-bit-labels" :open="selected.category === 'warnings'">
+          <summary>Warning bit definitions ({{ selected.bit_labels.length }})</summary>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Bit index</th><th>Warning number</th><th>Meaning</th><th>Source</th></tr></thead>
+              <tbody>
+                <tr v-for="bitLabel in selected.bit_labels" :key="bitLabel.bit_index">
+                  <td>{{ bitLabel.bit_index }}</td>
+                  <td>{{ bitLabel.warning_number }}</td>
+                  <td>{{ bitLabel.label }}</td>
+                  <td>{{ bitLabel.source_document || 'Unspecified' }}<small v-if="bitLabel.source_page"> · {{ bitLabel.source_page }}</small><small v-if="bitLabel.model_scope"> · {{ bitLabel.model_scope }}</small><small> · {{ bitLabel.verified ? 'Verified' : 'Not independently verified' }}</small></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
         <div class="live">
           <div class="eyebrow">Live data preview</div>
-          <strong v-if="previewLoading">Reading...</strong>
+          <strong v-if="selected.category === 'warnings'">{{ previewLoading ? 'Reading...' : livePreview?.error ? 'Warning data unavailable' : livePreview?.raw == null ? 'No warning data received' : popupActiveWarnings.length ? `${popupActiveWarnings.length} active warning${popupActiveWarnings.length === 1 ? '' : 's'}` : 'No active warning bits' }}</strong>
+          <strong v-else-if="previewLoading">Reading...</strong>
           <strong v-else>{{ livePreview?.value ?? '—' }} {{ livePreview?.unit || '' }}</strong>
+          <ul v-if="selected.category === 'warnings' && popupActiveWarnings.length" class="active-warning-list">
+            <li v-for="warning in popupActiveWarnings" :key="`${warning.groupTag}:${warning.bitIndex}`">Warning {{ warning.warningNumber }} ({{ warning.groupTag }} bit {{ warning.bitIndex }}): {{ warning.label }}</li>
+          </ul>
           <div class="muted">Raw: {{ JSON.stringify(livePreview?.raw) || '—' }}</div>
           <div v-if="livePreview?.error" class="notice">{{ livePreview.error }}</div>
           <button type="button" @click="refreshRegisterPreview(selected!)">Refresh live value</button>

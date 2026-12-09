@@ -437,15 +437,39 @@ are kept raw through total retention; new numeric rollups exclude them.
 
 | Key / tag | Register | Wire | Width | FC | Meaning | Metric - unit - scale | Decoder - status | Notes |
 |---|---:|---:|---:|---:|---|---|---|---|
-| `warning_group_1` / `WARNA` | 50006 | 50005 | 1 | 4 | Warning bits 1-16 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Decode individual bit meanings using Appendix C for the corresponding warning group. |
-| `warning_group_2` / `WARNB` | 50007 | 50006 | 1 | 4 | Warning bits 17-32 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Decode individual bit meanings using Appendix C for the corresponding warning group. |
-| `warning_group_3` / `WARNC` | 50008 | 50007 | 1 | 4 | Warning bits 33-48 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Decode individual bit meanings using Appendix C for the corresponding warning group. |
-| `warning_group_4` / `WARND` | 50009 | 50008 | 1 | 4 | Warning bits 49-64 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Decode individual bit meanings using Appendix C for the corresponding warning group. |
-| `warning_group_5` / `WARNE` | 50010 | 50009 | 1 | 4 | Warning bits 65-80 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Decode individual bit meanings using Appendix C for the corresponding warning group. |
-| `warning_group_6` / `WARNF` | 50011 | 50010 | 1 | 4 | Warning bits 81-96 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Decode individual bit meanings using Appendix C for the corresponding warning group. |
-| `warning_group_7` / `WARNG` | 50012 | 50011 | 1 | 4 | Warning bits 97-112 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Decode individual bit meanings using Appendix C for the corresponding warning group. |
-| `warning_group_8` / `WARNH` | 50013 | 50012 | 1 | 4 | Warning bits 113-128 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Decode individual bit meanings using Appendix C for the corresponding warning group. |
+| `warning_group_1` / `WARNA` | 50006 | 50005 | 1 | 4 | Warning bits 1-16 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Appendix C meanings mapped; active bits appear in the alarm summary. |
+| `warning_group_2` / `WARNB` | 50007 | 50006 | 1 | 4 | Warning bits 17-32 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Appendix C meanings mapped; active bits appear in the alarm summary. |
+| `warning_group_3` / `WARNC` | 50008 | 50007 | 1 | 4 | Warning bits 33-48 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Appendix C meanings mapped; active bits appear in the alarm summary. |
+| `warning_group_4` / `WARND` | 50009 | 50008 | 1 | 4 | Warning bits 49-64 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Appendix C meanings mapped; active bits appear in the alarm summary. |
+| `warning_group_5` / `WARNE` | 50010 | 50009 | 1 | 4 | Warning bits 65-80 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Appendix C meanings mapped; active bits appear in the alarm summary. |
+| `warning_group_6` / `WARNF` | 50011 | 50010 | 1 | 4 | Warning bits 81-96 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Appendix C meanings mapped; active bits appear in the alarm summary. |
+| `warning_group_7` / `WARNG` | 50012 | 50011 | 1 | 4 | Warning bits 97-112 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Appendix C meanings are absent from the supplied excerpt; active bits remain unmapped. |
+| `warning_group_8` / `WARNH` | 50013 | 50012 | 1 | 4 | Warning bits 113-128 | active_warning_bits - - - x1 | `bitfield` - `poc_extended` | Appendix C meanings are absent from the supplied excerpt; active bits remain unmapped. |
 | `dryer_fault_code` / `DRYER_CODEF` | 50014 | 50013 | 1 | 4 | Dryer fault code | dryer_fault_code - - - x1 | `raw` - `poc_extended` |  |
+
+### Appendix C warning bit meanings
+
+Bit indices are zero-based within each 16-bit warning register. Warning numbers are the one-based positions across groups A-H. Empty cells are not defined in the supplied appendix. Groups G and H are absent from this excerpt; their active bits are shown as unmapped. `DRYER_CODEF` is a separate numeric code and is not decoded by this bit table. Warning words are read live with the normal process poll and are not written to trend history or telemetry exports.
+
+| Bit index | Warning A | Warning B | Warning C | Warning D | Warning E | Warning F |
+|---:|---|---|---|---|---|---|
+| 0 | Fluid filter | Fluid filter | Dryer Fault | Temp 4 high | HI Temp PKG Out | Spiral Valve System |
+| 1 | Separator | Separator | Dryer Overload Fault | Temp 4 low | LO Temp PKG Out | Spiral Valve Operation |
+| 2 | Air filter | Air filter | Dryer High Temp Fault | Temp 5 high | HI Temp SOILLO | Spiral Valve Comm. |
+| 3 | Oil analysis | High Temp Compressor | Dryer Low Temp Fault | Temp 5 low | LO Temp SOILLO |  |
+| 4 | Oil change | Low Temp Compressor | Dryer High Temp Warning | Temp 6 high | HI TEMP_13 |  |
+| 5 | Maintenance | High Temp Separator | Dryer Low Temp Warning | Temp 6 low | LO TEMP_13 |  |
+| 6 |  | Low Temp Separator | Not Commissioned | Temp 7 high | HI TEMP_14 |  |
+| 7 |  | High Temp Interstate | Brownout | Temp 7 low | LO TEMP_14 |  |
+| 8 |  | Low Temp Interstate | Dryer high Moisture | Temp 8 high | HI TEMP_15 |  |
+| 9 |  | Power int |  | Temp 8 low | LO TEMP_15 |  |
+| 10 |  | Seq comm. |  | Temp 9 high | HI TEMP_16 |  |
+| 11 |  | User |  | Temp 9 low | LO TEMP_16 |  |
+| 12 |  | Battery |  | Temp 0 high |  |  |
+| 13 |  | Dryer |  | Temp 0 low |  |  |
+| 14 |  | VFD Overtemp |  | DP2 High |  |  |
+| 15 |  | Ethernet |  | High Interstage Press |  |  |
+
 
 ### `ws_controller_identity`
 

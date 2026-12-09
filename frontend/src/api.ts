@@ -4,7 +4,9 @@ export type Snapshot = {
   polls?: {
     process_status?: { connected?: boolean; time?: string | null; error?: string | null }
     counters?: { connected?: boolean; time?: string | null; error?: string | null }
+    warnings?: { connected?: boolean; time?: string | null; error?: string | null }
   }
+  warnings?: Record<string, { register?: number; raw?: number; decoded?: { active_bits?: number[] } }>
   values?: Record<string, { value?: unknown; raw?: unknown; unit?: string; decoded?: { label?: string } }>
   counters?: Record<string, { formatted?: string; value?: unknown; raw?: unknown }>
   collector?: { running?: boolean; recording_enabled?: boolean; errors?: Record<string, string>; error_at?: string }
@@ -39,6 +41,7 @@ export type RegisterDefinition = {
   pilot_display_label?: string | null
   notes?: string
   value_labels?: Array<{ raw_value: number; label: string; description?: string; model_scope?: string; source_document?: string; source_page?: string; verified?: boolean }>
+  bit_labels?: Array<{ bit_index: number; warning_number: number; label: string; model_scope?: string; source_document?: string; source_page?: string; verified?: boolean }>
 }
 
 export type Catalog = { registers: RegisterDefinition[]; summary?: Record<string, unknown> }

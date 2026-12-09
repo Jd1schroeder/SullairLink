@@ -642,15 +642,18 @@ pre {
 .modal-grid {
   margin-top: 18px;
 }
-.register-value-labels {
+.register-value-labels,
+.register-bit-labels {
   margin-top: 14px;
 }
-.register-value-labels summary {
+.register-value-labels summary,
+.register-bit-labels summary {
   cursor: pointer;
   color: var(--text);
   font-weight: 600;
 }
-.register-value-labels .table-wrap {
+.register-value-labels .table-wrap,
+.register-bit-labels .table-wrap {
   max-height: none;
   overflow: visible;
   margin-top: 8px;
@@ -671,6 +674,29 @@ pre {
 }
 .register-value-labels td small {
   display: block;
+}
+.register-bit-labels table {
+  min-width: 0;
+  table-layout: fixed;
+}
+.register-bit-labels th {
+  position: static;
+  padding: 10px 8px;
+}
+.register-bit-labels th:nth-child(1) { width: 13%; }
+.register-bit-labels th:nth-child(2) { width: 17%; }
+.register-bit-labels th:nth-child(3) { width: 30%; }
+.register-bit-labels th:nth-child(4) { width: 40%; }
+.register-bit-labels td {
+  padding: 9px 8px;
+  overflow-wrap: anywhere;
+}
+.register-bit-labels td small {
+  display: block;
+}
+.active-warning-list {
+  margin: 8px 0;
+  padding-left: 20px;
 }
 @media (max-width: 800px) {
   .shell {

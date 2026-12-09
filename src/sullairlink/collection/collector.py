@@ -129,9 +129,11 @@ class PollingCollector:
             "time": None,
             "values": {},
             "counters": {},
+            "warnings": {},
             "polls": {
                 "process_status": {"connected": False, "time": None, "error": None},
                 "counters": {"connected": False, "time": None, "error": None},
+                "warnings": {"connected": False, "time": None, "error": None},
             },
             "collector": {
                 "running": False,
@@ -275,6 +277,8 @@ class PollingCollector:
         observations: list[RegisterObservation] = []
         connected = False
         poll_error: str | None = None
+        warning_error: str | None = None
+        warnings: dict[str, dict[str, Any]] | None = None
         started = utc_now()
         with modbus_lock:
             client = None
@@ -282,13 +286,21 @@ class PollingCollector:
                 client = self._client()
                 if not client.connect():
                     poll_error = "TCP connection failed"
+                    warning_error = poll_error
                 else:
                     connected = True
                     results, observations = self._read_fields_batched(
                         client, LIVE_FIELDS, counter=False
                     )
+                    try:
+                        # Warning bits are live status, not numeric history or
+                        # delivery telemetry. One contiguous read serves A-H.
+                        warnings = self._read_warning_fields(client)
+                    except Exception as exc:
+                        warning_error = f"{type(exc).__name__}: {exc}"
             except Exception as exc:
                 poll_error = f"{type(exc).__name__}: {exc}"
+                warning_error = warning_error or poll_error
             finally:
                 if client is not None:
                     client.close()
@@ -299,7 +311,31 @@ class PollingCollector:
             poll_error=poll_error,
             observations=observations,
             values=results,
+            warnings=warnings,
+            warning_error=warning_error,
         )
+
+    def _read_warning_fields(self, client: Any) -> dict[str, dict[str, Any]]:
+        """Read the eight contiguous warning words without recording history."""
+
+        definitions = [get_register(f"warning_group_{index}") for index in range(1, 9)]
+        first_address = definitions[0].wire_address
+        response = client.read_input_registers(
+            address=first_address,
+            count=len(definitions),
+            device_id=self.config.device_id,
+        )
+        raw_words = list(response.registers) if not response.isError() else []
+        if response.isError() or len(raw_words) != len(definitions):
+            raise ValueError("warning block read returned an error or short response")
+        return {
+            definition.key: {
+                "register": definition.address,
+                "raw": raw,
+                "decoded": definition.decode([raw]),
+            }
+            for definition, raw in zip(definitions, raw_words)
+        }
 
     def _collect_counters(self) -> None:
         results: dict[str, dict[str, Any]] = {}
@@ -569,6 +605,8 @@ class PollingCollector:
         observations: list[RegisterObservation],
         values: dict[str, dict[str, Any]] | None = None,
         counters: dict[str, dict[str, Any]] | None = None,
+        warnings: dict[str, dict[str, Any]] | None = None,
+        warning_error: str | None = None,
     ) -> None:
         if self.compressor_id is None or self.catalog_version is None:
             raise RuntimeError("Collector storage has not been prepared")
@@ -580,6 +618,16 @@ class PollingCollector:
                 self._snapshot["values"].update(values)
             if counters:
                 self._snapshot["counters"].update(counters)
+            if warnings is not None:
+                self._snapshot["warnings"] = warnings
+            if poll_group == "fast":
+                self._snapshot["polls"]["warnings"].update(
+                    {
+                        "connected": connected and warning_error is None,
+                        "time": finished,
+                        "error": warning_error,
+                    }
+                )
             self._snapshot["polls"][poll_key].update(
                 {"connected": connected, "time": finished, "error": poll_error}
             )

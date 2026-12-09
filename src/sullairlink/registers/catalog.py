@@ -60,6 +60,33 @@ class RegisterValueLabel:
             "verified": self.verified,
         }
 
+
+@dataclass(frozen=True, slots=True)
+class RegisterBitLabel:
+    """Documented meaning for one set bit in a register bitfield."""
+
+    register_key: str
+    bit_index: int
+    warning_number: int
+    label: str
+    model_scope: str
+    source_document: str = SPECIFICATION
+    source_page: str = "Appendix C"
+    verified: bool = True
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "register_key": self.register_key,
+            "bit_index": self.bit_index,
+            "warning_number": self.warning_number,
+            "label": self.label,
+            "model_scope": self.model_scope,
+            "source_document": self.source_document,
+            "source_page": self.source_page,
+            "verified": self.verified,
+        }
+
+
 # The supplied revision lists these sections in its table of contents, but
 # does not include their register rows in the body. Keep them explicit rather
 # than guessing addresses.
@@ -227,6 +254,9 @@ class RegisterDefinition:
                 if self.function_code is not None
                 else None
             ),
+            "bit_labels": [
+                label.to_dict() for label in WARNING_BIT_LABELS.get(self.key, ())
+            ],
             "access": self.access,
             "description": self.description,
             "category": self.category,
@@ -415,6 +445,49 @@ TEMPERATURE_UNIT_CODES = {
 MODE_SET_CODES = {
     1: "Constant",
     2: "Auto",
+}
+
+# Appendix C assigns local bit indices 0-15 to warning meanings A-F. Blank
+# cells are intentionally omitted; the excerpt supplies no meaning for them.
+_WARNING_APPENDIX_C_COLUMNS = (
+    ("warning_group_1", "Warning A"),
+    ("warning_group_2", "Warning B"),
+    ("warning_group_3", "Warning C"),
+    ("warning_group_4", "Warning D"),
+    ("warning_group_5", "Warning E"),
+    ("warning_group_6", "Warning F"),
+)
+_WARNING_APPENDIX_C_ROWS: tuple[tuple[str | None, ...], ...] = (
+    ("Fluid filter", "Fluid filter", "Dryer Fault", "Temp 4 high", "HI Temp PKG Out", "Spiral Valve System"),
+    ("Separator", "Separator", "Dryer Overload Fault", "Temp 4 low", "LO Temp PKG Out", "Spiral Valve Operation"),
+    ("Air filter", "Air filter", "Dryer High Temp Fault", "Temp 5 high", "HI Temp SOILLO", "Spiral Valve Comm."),
+    ("Oil analysis", "High Temp Compressor", "Dryer Low Temp Fault", "Temp 5 low", "LO Temp SOILLO", None),
+    ("Oil change", "Low Temp Compressor", "Dryer High Temp Warning", "Temp 6 high", "HI TEMP_13", None),
+    ("Maintenance", "High Temp Separator", "Dryer Low Temp Warning", "Temp 6 low", "LO TEMP_13", None),
+    (None, "Low Temp Separator", "Not Commissioned", "Temp 7 high", "HI TEMP_14", None),
+    (None, "High Temp Interstate", "Brownout", "Temp 7 low", "LO TEMP_14", None),
+    (None, "Low Temp Interstate", "Dryer high Moisture", "Temp 8 high", "HI TEMP_15", None),
+    (None, "Power int", None, "Temp 8 low", "LO TEMP_15", None),
+    (None, "Seq comm.", None, "Temp 9 high", "HI TEMP_16", None),
+    (None, "User", None, "Temp 9 low", "LO TEMP_16", None),
+    (None, "Battery", None, "Temp 0 high", None, None),
+    (None, "Dryer", None, "Temp 0 low", None, None),
+    (None, "VFD Overtemp", None, "DP2 High", None, None),
+    (None, "Ethernet", None, "High Interstage Press", None, None),
+)
+WARNING_BIT_LABELS: dict[str, tuple[RegisterBitLabel, ...]] = {
+    register_key: tuple(
+        RegisterBitLabel(
+            register_key=register_key,
+            bit_index=bit_index,
+            warning_number=group_index * 16 + bit_index + 1,
+            label=label,
+            model_scope=group_name,
+        )
+        for bit_index, row in enumerate(_WARNING_APPENDIX_C_ROWS)
+        if (label := row[group_index]) is not None
+    )
+    for group_index, (register_key, group_name) in enumerate(_WARNING_APPENDIX_C_COLUMNS)
 }
 
 STATE_CODES = {
@@ -830,7 +903,11 @@ for index in range(8):
             category="warnings",
             decoder="bitfield",
             status="poc_extended",
-            notes="Decode individual bit meanings using Appendix C for the corresponding warning group.",
+            notes=(
+                "Appendix C bit meanings are mapped for this warning group."
+                if index < 6
+                else "Appendix C warning meanings are not provided for this group; active bits are reported as unmapped."
+            ),
         )
     )
 _CATALOG.append(
@@ -1207,6 +1284,7 @@ __all__ = [
     "READ_HOLDING_REGISTERS",
     "READ_INPUT_REGISTERS",
     "RegisterDefinition",
+    "RegisterBitLabel",
     "RegisterValueLabel",
     "SPECIFICATION",
     "SPECIFICATION_URL",
@@ -1214,6 +1292,7 @@ __all__ = [
     "STS_STATE_CODES",
     "STATE_CODES",
     "VALUE_LABELS",
+    "WARNING_BIT_LABELS",
     "catalog_json",
     "catalog_markdown",
     "catalog_summary",
