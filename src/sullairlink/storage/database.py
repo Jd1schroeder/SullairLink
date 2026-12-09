@@ -806,13 +806,14 @@ class SullairDatabase:
             )
 
         invalid_reason = counter["invalid_reason"]
-        if invalid_reason is not None:
+        if invalid_reason is not None or current is None:
+            reason = invalid_reason or "missing_counter_value"
             if latest_event is None or latest_event["event_type"] != "invalid_read":
                 add_event(
                     "invalid_read",
                     details={
                         **common_details,
-                        "reason": invalid_reason,
+                        "reason": reason,
                         "status": observation.status,
                         "error_code": observation.error_code,
                         "error_text": observation.error_text,
