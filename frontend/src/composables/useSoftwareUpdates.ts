@@ -2,7 +2,10 @@ import { computed, onBeforeUnmount, ref, watch, type ComputedRef } from 'vue'
 import { api, type SoftwareUpdateStatus } from '../api'
 
 export function useSoftwareUpdates(pageVisible: ComputedRef<boolean>) {
+  const UPDATE_STATUS_REFRESH_MS = 10_000
+  const UPDATE_RELOAD_NOTICE_MS = 1_000
   const updateStatus = ref<SoftwareUpdateStatus>({ state: 'idle' })
+  const updateReloading = ref(false)
   const autoInstallSaving = ref(false)
   const updatePreferenceMessage = ref('')
   const checkIntervalInput = ref(15)
@@ -13,12 +16,38 @@ export function useSoftwareUpdates(pageVisible: ComputedRef<boolean>) {
   let updatePollTimer: number | undefined
   let updateStatusRefreshTimer: number | undefined
   let reloadAfterUpdate = false
+  let reloadScheduled = false
+  let installedCommitAtLoad: string | null | undefined
+
+  function scheduleDashboardReload() {
+    if (reloadScheduled) return
+    reloadScheduled = true
+    updateReloading.value = true
+    window.setTimeout(() => window.location.reload(), UPDATE_RELOAD_NOTICE_MS)
+  }
+
+  function observeUpdateStatus(status: SoftwareUpdateStatus) {
+    updateStatus.value = status
+    if (!checkIntervalDirty.value) checkIntervalInput.value = status.check_interval_minutes || 15
+
+    const installedCommit = status.installed_version?.commit || null
+    if (installedCommitAtLoad === undefined && installedCommit !== null) {
+      installedCommitAtLoad = installedCommit
+    } else if (
+      status.state === 'complete'
+      && installedCommitAtLoad !== null
+      && installedCommit !== null
+      && installedCommit !== installedCommitAtLoad
+    ) {
+      scheduleDashboardReload()
+    }
+
+    if (updateBusy.value) startUpdatePolling()
+  }
 
   async function loadUpdateStatus() {
     try {
-      updateStatus.value = await api<SoftwareUpdateStatus>('/api/update')
-      if (!checkIntervalDirty.value) checkIntervalInput.value = updateStatus.value.check_interval_minutes || 15
-      if (updateBusy.value) startUpdatePolling()
+      observeUpdateStatus(await api<SoftwareUpdateStatus>('/api/update'))
     } catch (error) {
       updateStatus.value = { state: 'error', supported: false, message: String(error) }
     }
@@ -51,8 +80,10 @@ export function useSoftwareUpdates(pageVisible: ComputedRef<boolean>) {
   function startUpdateStatusRefresh() {
     if (updateStatusRefreshTimer !== undefined) return
     updateStatusRefreshTimer = window.setInterval(() => {
-      if (pageVisible.value && !updateBusy.value) void loadUpdateStatus()
-    }, 60_000)
+      // This local snapshot detects a completed auto-update from every dashboard page.
+      // The endpoint reads updater state only; it does not contact GitHub.
+      void loadUpdateStatus()
+    }, UPDATE_STATUS_REFRESH_MS)
   }
 
   function stopUpdateStatusRefresh() {
@@ -64,10 +95,10 @@ export function useSoftwareUpdates(pageVisible: ComputedRef<boolean>) {
     if (updatePollTimer !== undefined) return
     updatePollTimer = window.setInterval(async () => {
       try {
-        updateStatus.value = await api<SoftwareUpdateStatus>('/api/update')
+        observeUpdateStatus(await api<SoftwareUpdateStatus>('/api/update'))
         if (reloadAfterUpdate && updateStatus.value.state === 'complete') {
           reloadAfterUpdate = false
-          window.setTimeout(() => window.location.reload(), 500)
+          scheduleDashboardReload()
           return
         }
         if (reloadAfterUpdate && updateStatus.value.state === 'error') reloadAfterUpdate = false
@@ -127,13 +158,12 @@ export function useSoftwareUpdates(pageVisible: ComputedRef<boolean>) {
   }
 
   watch(pageVisible, (visible) => {
-    if (visible) {
-      void loadUpdateStatus()
-      startUpdateStatusRefresh()
-    } else {
-      stopUpdateStatusRefresh()
-    }
+    if (visible) void loadUpdateStatus()
   }, { immediate: true })
+
+  // Keep update completion observable while the operator is on any dashboard page.
+  void loadUpdateStatus()
+  startUpdateStatusRefresh()
 
   onBeforeUnmount(() => {
     if (updatePollTimer !== undefined) window.clearInterval(updatePollTimer)
@@ -141,7 +171,7 @@ export function useSoftwareUpdates(pageVisible: ComputedRef<boolean>) {
   })
 
   return {
-    updateStatus, updateBusy, autoInstallSaving, updatePreferenceMessage,
+    updateStatus, updateBusy, updateReloading, autoInstallSaving, updatePreferenceMessage,
     checkIntervalInput, checkIntervalDirty, checkIntervalSaving,
     loadUpdateStatus, saveCheckInterval, checkForUpdates, installSoftwareUpdate,
     handleAutoInstallChange,

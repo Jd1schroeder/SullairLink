@@ -97,7 +97,7 @@ const title = computed(() => pageInfo[view.value][0])
 const subtitle = computed(() => pageInfo[view.value][1])
 const updatePageVisible = computed(() => view.value === 'settings' && settingsSection.value === 'updates')
 const {
-  updateStatus, updateBusy, autoInstallSaving, updatePreferenceMessage,
+  updateStatus, updateBusy, updateReloading, autoInstallSaving, updatePreferenceMessage,
   checkIntervalInput, checkIntervalDirty, checkIntervalSaving,
   loadUpdateStatus, saveCheckInterval, checkForUpdates, installSoftwareUpdate,
   handleAutoInstallChange,
@@ -550,6 +550,7 @@ onBeforeUnmount(() => {
   <div class="shell">
     <aside class="side"><div class="brand-lockup"><img class="brand-logo" :src="logoUrl" alt=""><div><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div></div></div><nav><a v-for="item in views" :key="item" :class="{ active: view === item }" :href="`#${item}`">{{ pageInfo[item][0] }}</a></nav><div class="side-foot"><small>Last sample</small><br><span>{{ formatTimestamp(snapshot.time || '') || 'No data yet' }}</span></div></aside>
     <main class="main"><header class="top"><div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="top-actions"><span class="pill" :class="connectionStatus.className" role="status" aria-live="polite">{{ connectionStatus.label }}<template v-if="sampleAgeSeconds !== null && !liveReadError"> · {{ sampleAgeSeconds < 60 ? `${sampleAgeSeconds}s ago` : `${Math.floor(sampleAgeSeconds / 60)}m ago` }}</template></span><button type="button" @click="refresh" :disabled="loading" aria-label="Refresh dashboard data">{{ loading ? 'Refreshing…' : 'Refresh' }}</button></div></header>
+      <div v-if="updateReloading" class="notice update-reload-notice" role="status" aria-live="polite">Update installed. Reloading the dashboard…</div>
       <div v-if="dataError" class="notice">{{ dataError }}</div>
       <div v-if="alarmItems.length" class="alarm-banner" role="status"><div><strong>{{ alarmItems.length }} abnormal condition{{ alarmItems.length === 1 ? '' : 's' }}</strong><span>{{ alarmItems[0].title }} · {{ alarmItems[0].detail }}</span></div><button class="alarm-link" @click="setView('alarms')">Open alarm summary</button></div>
       <RegisterExplorer
