@@ -23,15 +23,33 @@ write operations.
 When SullairLink runs, its read-only background collector initializes this
 database, synchronizes the catalog, and samples the selected STS process and
 status points every 30 seconds by default. The seven controller counters are
-sampled every five minutes. Raw numeric observations are retained for 30 days
-by default, then compacted into hourly min/average/max/first/last rollups.
+sampled every five minutes. Process and status numeric observations are
+retained raw for 30 days by default, then compacted into hourly
+min/average/max/first/last rollups. Cumulative counter observations are not
+averaged into new rollups; their raw samples remain available for the total
+history retention window (365 days by default).
 The hourly cleanup pass rolls up at most 100 closed hourly register buckets
 and purges at most 5,000 rows from each history table. A backlog is resumed on
 the next hourly pass. Rollup rows and their raw-source completion markers commit
 in one SQLite transaction; the trend API then counts the rollup instead of those
 raw rows. Raw numeric observations are eligible for deletion only after their
 rollup is committed, or after the total history retention cutoff has passed.
-The newest incomplete hour remains raw until its bucket closes. Each purge
+The newest incomplete hour remains raw until its bucket closes. Counter
+readings are validated against their unsigned register words. A decrease is
+recorded as a reset candidate unless the prior value is at least 90% of the
+32-bit maximum and the new value at most 10%, which is recorded as a likely
+rollover. The corresponding modular delta is `(2^32 - previous) + current`;
+the raw negative delta is never interpreted as usage. A decrease across at
+least 75% of five or more valid counters in one poll is recorded as a possible
+controller reset or replacement, since these registers cannot identify the
+hardware or distinguish those causes. Invalid read streaks create one event
+when the streak starts and another when reads recover. Counter event history is
+retained for the total history retention window. Counter trend buckets use the
+last valid reading in each bucket, not an average; their gap threshold uses the
+counter polling interval. Event markers break the line at resets, rollovers,
+and invalid reads. Older counter rollups created by
+previous software versions are presented using their last value and labeled as
+interval data; aged-out legacy reset events cannot be reconstructed. Each purge
 transaction is bounded per table, so a large backlog is drained over repeated
 passes while undelivered outbox-linked observations remain protected. Rollups
 remain available through the trend API until the configured retention window

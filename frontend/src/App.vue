@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleAlert, TriangleAlert, X } from '@lucide/vue'
-import { api, type Catalog, type DeliveryStatus, type DiscreteHistoryEvent, type DiscreteHistoryPayload, type HistoryPayload, type Observation, type RegisterDefinition, type Snapshot } from './api'
+import { api, type Catalog, type CounterHistoryEvent, type DeliveryStatus, type DiscreteHistoryEvent, type DiscreteHistoryPayload, type HistoryPayload, type Observation, type RegisterDefinition, type Snapshot } from './api'
 import logoUrl from './assets/sullairlink_logo.png'
 import OperatorTerminology from './components/OperatorTerminology.vue'
 import DeliverySettings from './components/DeliverySettings.vue'
@@ -36,6 +36,8 @@ const historyResolutionSeconds = ref<number | null>(null)
 const historyRepresentedSamples = ref(0)
 const historyDownsampled = ref(false)
 const historyGapThresholdSeconds = ref<number | null>(null)
+const counterHistoryEvents = ref<CounterHistoryEvent[]>([])
+const counterHistoryEventsTruncated = ref(false)
 const discreteHistory = ref<DiscreteHistoryEvent[]>([])
 const discreteHistoryError = ref('')
 const discreteHistoryTruncated = ref(false)
@@ -426,11 +428,17 @@ async function loadHistory() {
       historyRepresentedSamples.value = result.represented_sample_count || 0
       historyDownsampled.value = Boolean(result.downsampled)
       historyGapThresholdSeconds.value = result.gap_threshold_seconds ?? null
+      counterHistoryEvents.value = result.counter_events || []
+      counterHistoryEventsTruncated.value = Boolean(result.counter_events_truncated)
     } else if (historyResult.status === 'rejected') {
       history.value = []
+      counterHistoryEvents.value = []
+      counterHistoryEventsTruncated.value = false
       historyError.value = String(historyResult.reason)
     } else {
       history.value = []
+      counterHistoryEvents.value = []
+      counterHistoryEventsTruncated.value = false
       historyError.value = ''
     }
     if (discreteResult.status === 'fulfilled') {
@@ -446,6 +454,8 @@ async function loadHistory() {
   } catch (error) {
     if (requestId !== historyRequestId) return
     history.value = []
+    counterHistoryEvents.value = []
+    counterHistoryEventsTruncated.value = false
     historyError.value = String(error)
     discreteHistory.value = []
     discreteHistoryError.value = String(error)
@@ -466,6 +476,21 @@ function formatDiscreteValue(value: Record<string, unknown> | null, status: stri
   if (label && raw !== undefined) return `${label} (code ${String(raw)})`
   if (label) return label
   return JSON.stringify(value)
+}
+function counterEventLabel(eventType: CounterHistoryEvent['event_type']) {
+  const labels: Record<CounterHistoryEvent['event_type'], string> = {
+    counter_reset: 'Counter decreased (reset candidate)',
+    counter_rollover: 'Likely 32-bit counter rollover',
+    invalid_read: 'Invalid counter read',
+    read_recovered: 'Counter read recovered',
+    possible_controller_replacement: 'Possible controller reset or replacement',
+  }
+  return labels[eventType]
+}
+function counterEventValues(event: CounterHistoryEvent) {
+  if (event.previous_value === null && event.current_value === null) return 'Unavailable'
+  const formatCounterValue = (value: number | null) => value === null ? '—' : value.toLocaleString()
+  return `${formatCounterValue(event.previous_value)} → ${formatCounterValue(event.current_value)}`
 }
 async function toggleLogging(enabled: boolean) { snapshot.value = await api<Snapshot>('/api/logging', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }) }
 async function openRegister(item: RegisterDefinition) { selected.value = item; livePreview.value = null; previewLoading.value = true; try { livePreview.value = await api<Record<string, any>>(`/api/register-preview?key=${encodeURIComponent(item.key)}`) } finally { previewLoading.value = false } }
@@ -589,7 +614,17 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="historyError" class="notice" role="alert">{{ historyError }}</div>
           <TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" :time-zone="displaySettings.timeZone" />
-          <p class="muted trend-gap-note">Shading shows the contributing minimum to maximum; interval averages are placed at the midpoint of their represented time span. Line breaks mark offline polls or gaps longer than {{ historyGapThresholdSeconds ? `${formatDuration(historyGapThresholdSeconds)} (${(historyGapThresholdSeconds / 60).toFixed(1)} minutes)` : 'the expected interval' }}. No values are interpolated.</p>
+          <p class="muted trend-gap-note">Shading shows the contributing minimum to maximum; interval averages are placed at the midpoint of their represented time span. Counter trends use the last valid sample in each display bucket. Line breaks mark counter resets, rollovers, invalid reads, offline polls, or gaps longer than {{ historyGapThresholdSeconds ? `${formatDuration(historyGapThresholdSeconds)} (${(historyGapThresholdSeconds / 60).toFixed(1)} minutes)` : 'the expected interval' }}. No values are interpolated.</p>
+          <section v-if="trendDefinition?.category === 'minute_meters_and_counters'" class="counter-history-card" aria-labelledby="counter-history-heading">
+            <div class="section-head"><div><h3 id="counter-history-heading">Counter events</h3><p class="muted">Decreases are recorded as discontinuities, not usage. A possible controller replacement is inferred from simultaneous counter decreases and cannot be confirmed from these registers alone.</p></div><span class="pill">{{ counterHistoryEvents.length.toLocaleString() }} events</span></div>
+            <div v-if="counterHistoryEvents.length" class="table-wrap">
+              <table><thead><tr><th>Time</th><th>Event</th><th>Previous → current</th><th>Detection notes</th></tr></thead>
+                <tbody><tr v-for="event in counterHistoryEvents" :key="event.id"><td>{{ formatTimestamp(event.captured_at_utc) }}</td><td>{{ counterEventLabel(event.event_type) }}</td><td>{{ counterEventValues(event) }} {{ event.unit || '' }}</td><td>{{ String(event.details.detection || event.details.reason || '') }}</td></tr></tbody>
+              </table>
+            </div>
+            <p v-else class="muted">No counter discontinuities or invalid-read transitions were recorded in this range.</p>
+            <p v-if="counterHistoryEventsTruncated" class="muted" role="status">Counter event history is capped at 5,000 events for this range.</p>
+          </section>
         </div>
         <div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div>
         <section class="card discrete-history-card" aria-labelledby="discrete-history-heading">

@@ -19,7 +19,7 @@ implementation before beginning work; code locations may move.
 | 4 | Structured fault/mode/state history is not retained long term | Medium-high | Complete |
 | 5 | Disabling local recording suspends history cleanup | Medium | Complete |
 | 6 | Retention cleanup is unbounded for large backlogs | Medium | Complete |
-| 7 | Counter resets and rollovers are not identified | Medium | Open |
+| 7 | Counter resets and rollovers are not identified | Medium | Complete |
 | 8 | Timestamp strings are not normalized or validated | Low-medium | Open |
 
 ## Findings
@@ -213,6 +213,7 @@ remains protected. Full Python suite: 50 tests passed.
 (`rollup_numeric_history_before` processes no more than 100 closed buckets per
 collector pass and limits pending-bucket discovery to 50,000 observations;
 `purge_history_before` removes no more than 5,000 rows per table per pass).
+The bounded tables now include durable counter-anomaly events.
 
 **Impact:** A large existing history or a long period without cleanup can
 cause a long SQLite operation and lock contention while the collector and
@@ -237,8 +238,8 @@ counts a retained source through its rollup when that rollup exists. If rollup
 creation fails, the transaction leaves source rows unmarked and available for a
 retry. Raw numeric deletion requires a committed rollup unless the total
 retention cutoff itself has passed. Purging limits work to 5,000 observations,
-rollups, discrete events, and poll rows per table per pass; outbox-linked
-observations remain protected. A 20,000-observation fixture exercises 19
+rollups, discrete events, counter events, and poll rows per table per pass;
+outbox-linked observations remain protected. A 20,000-observation fixture exercises 19
 rollup buckets in batches of three, a simulated write interruption, restart,
 idempotency, an unclosed final bucket, and a 10-row bounded purge. Scale run:
 20,000 observations over 20 buckets; one rollup call committed 2 buckets
@@ -252,10 +253,16 @@ passed (`PYTHONPATH=src;.` with `python -m unittest discover -s tests`).
 ### 7. Counter resets and rollovers are not identified
 
 **Priority:** Medium  
-**Status:** Open  
-**Evidence:** `src/sullairlink/collection/collector.py`
-(`_decode_counter` stores the decoded cumulative counter value). No
-reset/rollover transition or counter epoch is currently recorded.
+**Status:** Complete
+
+**Evidence:** `src/sullairlink/storage/database.py`
+(`record_poll`, `_record_counter_events`, `counter_history_events`) validates
+each tracked counter against its raw uint32 register words and persists anomaly
+events across restarts. `rollup_numeric_history_before` excludes cumulative
+counters. `history_observations` uses last-sample buckets for counters and
+retains interval-last semantics for legacy counter rollups. Counter trend gap
+thresholds use the counter poll interval. The history API adds event gap
+markers, and the trend UI lists the events.
 
 **Impact:** A controller reset, rollover, replacement, or invalid read can
 make a long-term counter trend appear to move backward without explaining the
@@ -264,17 +271,34 @@ incorrectly.
 
 **Acceptance criteria:**
 
-- [ ] Counter semantics, register width/range, and expected rollover behavior
+- [x] Counter semantics, register width/range, and expected rollover behavior
       are documented for each tracked counter.
-- [ ] Reset, rollover, invalid-read, and controller-replacement cases are
+- [x] Reset, rollover, invalid-read, and possible controller-replacement cases are
       represented explicitly; negative deltas are not silently treated as
       consumption.
-- [ ] Trend presentation makes a counter discontinuity visible and does not
+- [x] Trend presentation makes a counter discontinuity visible and does not
       connect across a reset as though the counter were continuous.
-- [ ] Tests cover normal increments, reset, rollover, invalid samples, and
+- [x] Tests cover normal increments, reset, rollover, invalid samples, and
       recovery after restart.
 
-**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+**Completion evidence / notes:** All seven active counters are cataloged as
+high-word-first unsigned 32-bit pairs with range `[0, 2^32 - 1]`. Likely
+rollover detection requires the prior value to be at least 90% of the maximum
+and the new value at most 10%; corrected delta is `(2^32 - previous) +
+current`. Other decreases are reset candidates and their negative raw deltas
+are never interpreted as usage. A simultaneous decrease in at least 75% of at
+least five valid counters is labeled **possible controller reset or
+replacement**; the counter registers cannot distinguish or confirm the cause.
+Invalid-read streaks are coalesced into a start event and recovery event.
+Counters stay raw through total retention and are downsampled with the last
+valid reading per chart bucket. Reset, rollover, invalid-read, recovery, and
+possible-replacement markers break the trend line. A 32-bit boundary fixture
+verifies a rollover delta of 106, while reset, multi-counter decrease, bad raw
+word consistency, invalid-read coalescing, restart recovery, and last-sample
+trend semantics are covered. Legacy counter rollups remain available via their
+last values with explicit interval semantics; reset events from already-aged
+out history cannot be reconstructed. Python suite: 55 tests passed. Frontend
+verification passed with `npm.cmd run typecheck` and `npm.cmd run build`.
 
 ### 8. Timestamp strings are not normalized or validated
 

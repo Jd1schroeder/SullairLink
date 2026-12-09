@@ -63,7 +63,8 @@ class DashboardUiTests(unittest.TestCase):
         })()
         with patch.object(dashboard, "COLLECTOR", collector), \
                 patch.object(dashboard.DATABASE, "history_observations", return_value=[observation]), \
-                patch.object(dashboard.DATABASE, "history_offline_intervals", return_value=[]):
+                patch.object(dashboard.DATABASE, "history_offline_intervals", return_value=[]), \
+                patch.object(dashboard.DATABASE, "counter_history_events", return_value=[]):
             payload = dashboard.history_payload(
                 "package_discharge_pressure",
                 "2026-12-01T00:00:00Z",
@@ -106,6 +107,65 @@ class DashboardUiTests(unittest.TestCase):
         self.assertEqual(len(markers), 1)
         self.assertEqual(markers[0]["gap_reason"], "offline_poll")
 
+    def test_counter_discontinuity_event_breaks_the_trend_line(self):
+        readings = [
+            {"captured_at_utc": "2026-12-01T00:00:00Z", "decoded_numeric": 500.0, "bucket_seconds": 1},
+            {"captured_at_utc": "2026-12-01T00:05:00Z", "decoded_numeric": 5.0, "bucket_seconds": 1},
+        ]
+        counter_events = [{
+            "captured_at_utc": "2026-12-01T00:05:00Z",
+            "event_type": "counter_reset",
+        }]
+        result = _add_history_gap_markers(
+            readings, [], gap_threshold_seconds=900,
+            counter_events=counter_events,
+        )
+        markers = [row for row in result if row.get("status") == "gap"]
+        self.assertEqual(len(markers), 1)
+        self.assertEqual(markers[0]["gap_reason"], "counter_discontinuity")
+        self.assertEqual(markers[0]["counter_event_type"], "counter_reset")
+
+    def test_counter_history_uses_its_own_poll_interval_and_event_markers(self):
+        observations = [
+            {"captured_at_utc": "2026-12-01T00:00:00Z", "decoded_numeric": 500.0, "bucket_seconds": 1},
+            {"captured_at_utc": "2026-12-01T00:05:00Z", "decoded_numeric": 5.0, "bucket_seconds": 1},
+        ]
+        event = {
+            "id": 1,
+            "captured_at_utc": "2026-12-01T00:05:00Z",
+            "event_type": "counter_reset",
+            "previous_value": 500.0,
+            "current_value": 5.0,
+            "delta_value": -495.0,
+            "details": {},
+            "register_key": "motor_starts",
+            "description": "Motor starts",
+            "unit": "count",
+        }
+        collector = type("Collector", (), {
+            "compressor_id": 7,
+            "collection_settings": lambda self: {
+                "history_retention_days": 365,
+                "history_interval_seconds": 30,
+                "counter_interval_seconds": 300,
+            },
+        })()
+        with patch.object(dashboard, "COLLECTOR", collector), \
+                patch.object(dashboard.DATABASE, "history_observations", return_value=observations), \
+                patch.object(dashboard.DATABASE, "history_offline_intervals", return_value=[]), \
+                patch.object(dashboard.DATABASE, "counter_history_events", return_value=[event]):
+            payload = dashboard.history_payload(
+                "motor_starts",
+                "2026-12-01T00:00:00Z",
+                "2026-12-01T00:10:00Z",
+            )
+
+        self.assertEqual(payload["expected_interval_seconds"], 300)
+        self.assertEqual(payload["counter_events"], [event])
+        markers = [row for row in payload["observations"] if row.get("status") == "gap"]
+        self.assertEqual(len(markers), 1)
+        self.assertEqual(markers[0]["gap_reason"], "counter_discontinuity")
+
     def test_server_requires_the_built_pilot_dashboard(self):
         self.assertIn('/assets/', APP_HTML)
         self.assertNotIn('dashboard_html', APP_HTML)
@@ -122,6 +182,8 @@ class DashboardUiTests(unittest.TestCase):
         self.assertIn('Minimum to maximum range', built_js)
         self.assertIn('Interval average', built_js)
         self.assertIn('State, mode, and fault transitions', built_js)
+        self.assertIn('Counter events', built_js)
+        self.assertIn('Likely 32-bit counter rollover', built_js)
         self.assertNotIn('/api/extended', built_js)
         self.assertNotIn('/api/vfd-scan', built_js)
 

@@ -56,6 +56,12 @@ function formatTooltip(params: unknown, unit: string) {
   if (timeSemantics === 'interval_average') {
     return `${formatChartTime(intervalStart)} – ${formatChartTime(intervalEnd)}<br />Interval average: ${value.toFixed(2)}${safeUnit ? ` ${safeUnit}` : ''}<br />Range: ${displayedValue(minimum).toFixed(2)} to ${displayedValue(maximum).toFixed(2)}${safeUnit ? ` ${safeUnit}` : ''}`
   }
+  if (timeSemantics === 'interval_last_sample') {
+    return `${formatChartTime(intervalStart)} – ${formatChartTime(intervalEnd)}<br />Last retained counter value: ${value.toFixed(0)}${safeUnit ? ` ${safeUnit}` : ''}<br />Exact sample time within this interval is unavailable.`
+  }
+  if (timeSemantics === 'last_sample' && intervalStart !== intervalEnd) {
+    return `Bucket coverage: ${formatChartTime(intervalStart)} – ${formatChartTime(intervalEnd)}<br />Last valid sample: ${formatChartTime(timestamp)}<br />Value: ${value.toFixed(0)}${safeUnit ? ` ${safeUnit}` : ''}`
+  }
   return `${formatChartTime(timestamp)}<br />${value.toFixed(2)}${safeUnit ? ` ${safeUnit}` : ''}`
 }
 

@@ -170,6 +170,20 @@ The Sullair specification lists the clock tags at documented addresses 52516-525
 | `compressor_loaded_time` / `MIN_LOADED_HI/LO` | 50021-50022 | 50020-50021 | 2 | 4 | Minutes compressor has delivered air | compressor_loaded_time - minutes - x1 | `u32_hi_lo` - `poc_live` | High word first; combined as high * 65536 + low. |
 | `full_load_time` / `MIN_FULLLOAD_HI/LO` | 50023-50024 | 50022-50023 | 2 | 4 | Minutes compressor has been fully loaded | full_load_time - minutes - x1 | `u32_hi_lo` - `poc_live` | High word first; combined as high * 65536 + low. |
 
+All seven tracked counters are unsigned 32-bit values decoded high-word first:
+`value = high * 65536 + low`, with range `[0, 2^32 - 1]` and rollover
+modulus `M = 2^32`. The five minute meters count minutes; `motor_starts` and
+`load_cycles` count events. A likely rollover is recorded only when
+`previous >= 0.90 * (M - 1)` and `current <= 0.10 * (M - 1)`, with corrected
+forward delta `M - previous + current`. Any other decrease is a reset
+candidate and its negative raw delta is not consumption. If at least 75% of at
+least five valid tracked counters decrease in one counter poll, each affected
+counter is marked as a possible controller reset or replacement. The
+controller identity is not available from these counter values, so replacement
+cannot be confirmed. Invalid reads are recorded as one event per continuous
+failure streak and a recovery event when a valid read returns. Counter samples
+are kept raw through total retention; new numeric rollups exclude them.
+
 ### `parameter_change_diagnostics`
 
 | Key / tag | Register | Wire | Width | FC | Meaning | Metric - unit - scale | Decoder - status | Notes |

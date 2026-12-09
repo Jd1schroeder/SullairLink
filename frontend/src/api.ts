@@ -47,7 +47,8 @@ export type Observation = {
   sample_count?: number
   source_point_count?: number
   bucket_seconds?: number
-  gap_reason?: 'offline_poll' | 'sampling_gap'
+  gap_reason?: 'offline_poll' | 'sampling_gap' | 'counter_discontinuity'
+  counter_event_type?: CounterHistoryEvent['event_type']
   gap_seconds?: number
   minimum_numeric?: number | null
   maximum_numeric?: number | null
@@ -57,7 +58,7 @@ export type Observation = {
   source_end_utc?: string
   source_resolution_seconds?: number
   contains_rollup?: boolean
-  time_semantics?: 'sample' | 'interval_average'
+  time_semantics?: 'sample' | 'interval_average' | 'last_sample' | 'interval_last_sample'
 }
 export type HistoryPayload = {
   register_key?: string | null
@@ -70,7 +71,21 @@ export type HistoryPayload = {
   expected_interval_seconds?: number
   gap_threshold_seconds?: number
   offline_intervals?: { started_at_utc: string; finished_at_utc: string; poll_group: string }[]
+  counter_events?: CounterHistoryEvent[]
+  counter_events_truncated?: boolean
   error?: string
+}
+export type CounterHistoryEvent = {
+  id: number
+  captured_at_utc: string
+  event_type: 'counter_reset' | 'counter_rollover' | 'invalid_read' | 'read_recovered' | 'possible_controller_replacement'
+  previous_value: number | null
+  current_value: number | null
+  delta_value: number | null
+  details: Record<string, unknown>
+  register_key: string
+  description: string
+  unit: string | null
 }
 export type DiscreteHistoryEvent = {
   id: number

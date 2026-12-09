@@ -23,6 +23,27 @@ class DatabaseTests(unittest.TestCase):
         finally:
             shutil.rmtree(directory, ignore_errors=True)
 
+    def test_initialize_adds_counter_event_storage_to_existing_database(self):
+        with self.database_fixture() as directory:
+            database_path = Path(directory) / "sullairlink.sqlite3"
+            database = SullairDatabase(database_path)
+            database.initialize()
+            with database._connect() as connection:
+                connection.execute("DROP TABLE counter_events")
+                connection.execute(
+                    "UPDATE schema_metadata SET value='7' WHERE key='schema_version'"
+                )
+                connection.commit()
+
+            migrated = SullairDatabase(database_path)
+            migrated.initialize()
+            self.assertEqual(migrated.table_counts()["counter_events"], 0)
+            with migrated._connect() as connection:
+                version = connection.execute(
+                    "SELECT value FROM schema_metadata WHERE key='schema_version'"
+                ).fetchone()[0]
+            self.assertEqual(version, "8")
+
     def test_initialize_syncs_catalog_and_records_observations(self):
         with self.database_fixture() as directory:
             database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
@@ -408,6 +429,133 @@ class DatabaseTests(unittest.TestCase):
                 "package_discharge_pressure"
             ], 20_000)
             self.assertGreater(rollup_elapsed_seconds, 0)
+
+    def test_counter_anomalies_survive_restart_and_counters_keep_last_samples(self):
+        with self.database_fixture() as directory:
+            database_path = Path(directory) / "sullairlink.sqlite3"
+            database = SullairDatabase(database_path)
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            counter_keys = (
+                "motor_starts", "load_cycles", "machine_powered_time",
+                "compressor_enabled_time", "motor_running_time",
+                "compressor_loaded_time", "full_load_time",
+            )
+            for key in counter_keys:
+                self.assertEqual(get_register(key).width, 2)
+                self.assertEqual(get_register(key).raw_type, "uint32")
+            base = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+            def record(values, minute, *, invalid_keys=()):
+                captured = (base + timedelta(minutes=minute)).isoformat().replace("+00:00", "Z")
+                observations = []
+                for key, value in values.items():
+                    if key in invalid_keys:
+                        observations.append(RegisterObservation(
+                            register_key=key,
+                            status="error",
+                            error_code="timeout",
+                            error_text="counter read timed out",
+                            unit="count" if key in ("motor_starts", "load_cycles") else "minutes",
+                            captured_at_utc=captured,
+                        ))
+                    else:
+                        observations.append(RegisterObservation(
+                            register_key=key,
+                            raw_words=((int(value) >> 16) & 0xFFFF, int(value) & 0xFFFF),
+                            decoded_numeric=int(value),
+                            unit="count" if key in ("motor_starts", "load_cycles") else "minutes",
+                            captured_at_utc=captured,
+                        ))
+                database.record_poll(
+                    compressor_id=compressor_id,
+                    catalog_version=version,
+                    poll_group="counters",
+                    source="test",
+                    connection_state="connected",
+                    observations=observations,
+                    started_at_utc=captured,
+                    finished_at_utc=captured,
+                )
+
+            record({key: 1000 for key in counter_keys}, 0)
+            record({key: 1010 for key in counter_keys}, 5)
+            self.assertEqual(database.table_counts()["counter_events"], 0)
+
+            record({"motor_starts": 900}, 10)
+            record({"load_cycles": 0xFFFFFFFF - 100}, 15)
+            record({"load_cycles": 5}, 20)
+            record({"motor_starts": 900}, 25, invalid_keys=("motor_starts",))
+            reopened = SullairDatabase(database_path)
+            reopened.initialize()
+            database = reopened
+            record({"motor_starts": 900}, 30, invalid_keys=("motor_starts",))
+            record({"motor_starts": 910}, 35)
+
+            # Most counters decreasing together suggests a controller reset or
+            # replacement, but the counter registers cannot prove the cause.
+            record({key: 100 for key in counter_keys}, 40)
+            captured = (base + timedelta(minutes=45)).isoformat().replace("+00:00", "Z")
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="counters",
+                source="test",
+                connection_state="connected",
+                observations=(RegisterObservation(
+                    register_key="motor_starts",
+                    raw_words=(0, 100),
+                    decoded_numeric=99,
+                    unit="count",
+                    captured_at_utc=captured,
+                ),),
+                started_at_utc=captured,
+                finished_at_utc=captured,
+            )
+            record({"motor_starts": 101}, 50)
+            events = database.counter_history_events(
+                compressor_id=compressor_id,
+                start_utc="2026-12-01T00:00:00Z",
+                end_utc="2026-12-02T00:00:00Z",
+            )
+            event_types = [event["event_type"] for event in events]
+            self.assertEqual(event_types.count("counter_reset"), 1)
+            self.assertEqual(event_types.count("counter_rollover"), 1)
+            self.assertEqual(event_types.count("invalid_read"), 2)
+            self.assertEqual(event_types.count("read_recovered"), 2)
+            self.assertEqual(event_types.count("possible_controller_replacement"), 6)
+            rollover = next(event for event in events if event["event_type"] == "counter_rollover")
+            self.assertEqual(rollover["delta_value"], 106.0)
+            self.assertTrue(rollover["details"]["negative_raw_delta_is_not_consumption"])
+
+            self.assertEqual(database.rollup_numeric_history_before(
+                compressor_id=compressor_id,
+                before_utc="2027-01-01T00:00:00Z",
+            ), 0)
+            self.assertEqual(database.table_counts()["metric_rollups"], 0)
+            trend = database.history_observations(
+                compressor_id=compressor_id,
+                register_key="motor_starts",
+                start_utc="2026-12-01T00:00:00Z",
+                end_utc="2026-12-01T01:00:00Z",
+                limit=2,
+            )
+            self.assertEqual(len(trend), 2)
+            self.assertTrue(all(row["time_semantics"] == "last_sample" for row in trend))
+            self.assertEqual(trend[-1]["decoded_numeric"], 101)
+            event_count_before_purge = database.table_counts()["counter_events"]
+            deleted = database.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2026-12-02T00:00:00Z",
+                raw_before_utc="2026-12-02T00:00:00Z",
+                limit=1,
+            )
+            self.assertLessEqual(deleted, 5)
+            self.assertEqual(
+                database.table_counts()["counter_events"],
+                event_count_before_purge - 1,
+            )
 
     def test_discrete_state_transitions_persist_and_expire_at_total_retention(self):
         with self.database_fixture() as directory:

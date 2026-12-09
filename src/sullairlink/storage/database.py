@@ -28,7 +28,7 @@ from sullairlink.registers.catalog import (
 
 
 DEFAULT_DATABASE_PATH = Path("data") / "sullairlink.sqlite3"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def utc_now() -> str:
@@ -61,6 +61,36 @@ def _parse_utc_timestamp(value: str, *, field_name: str) -> datetime:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"{field_name} must include a UTC offset")
     return parsed.astimezone(timezone.utc)
+
+
+def _counter_sample_value(
+    observation: "RegisterObservation", *, width: int
+) -> tuple[int | None, str | None]:
+    """Validate one unsigned Modbus counter against its raw words."""
+
+    if observation.status != "ok":
+        return None, "read_status_not_ok"
+    if observation.decoded_numeric is None:
+        return None, "missing_numeric_value"
+    try:
+        numeric = float(observation.decoded_numeric)
+    except (TypeError, ValueError, OverflowError):
+        return None, "counter_value_not_numeric"
+    if not math.isfinite(numeric) or not numeric.is_integer():
+        return None, "counter_value_not_an_integer"
+    if len(observation.raw_words) != width:
+        return None, "raw_word_count_mismatch"
+    if any(
+        isinstance(word, bool) or not isinstance(word, int) or not 0 <= word <= 0xFFFF
+        for word in observation.raw_words
+    ):
+        return None, "raw_word_out_of_range"
+    raw_value = 0
+    for word in observation.raw_words:
+        raw_value = (raw_value << 16) | word
+    if int(numeric) != raw_value:
+        return None, "decoded_value_does_not_match_raw_words"
+    return raw_value, None
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,6 +369,32 @@ CREATE INDEX IF NOT EXISTS idx_discrete_events_compressor_time
     ON discrete_state_events(compressor_id, captured_at_utc, id);
 CREATE INDEX IF NOT EXISTS idx_discrete_events_register_time
     ON discrete_state_events(compressor_id, register_definition_id, captured_at_utc, id);
+
+-- Counter anomalies are separate from sampled values so cumulative raw values
+-- remain untouched and anomalies can outlive the shorter raw retention window.
+CREATE TABLE IF NOT EXISTS counter_events (
+    id INTEGER PRIMARY KEY,
+    source_observation_id INTEGER NOT NULL,
+    compressor_id INTEGER NOT NULL,
+    poll_run_id INTEGER NOT NULL,
+    register_definition_id INTEGER NOT NULL,
+    captured_at_utc TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK (event_type IN (
+        'counter_reset', 'counter_rollover', 'invalid_read',
+        'read_recovered', 'possible_controller_replacement'
+    )),
+    previous_value REAL,
+    current_value REAL,
+    delta_value REAL,
+    details_json TEXT NOT NULL,
+    FOREIGN KEY (compressor_id) REFERENCES compressors(id),
+    FOREIGN KEY (register_definition_id) REFERENCES register_definitions(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_counter_events_compressor_time
+    ON counter_events(compressor_id, captured_at_utc, id);
+CREATE INDEX IF NOT EXISTS idx_counter_events_register_time
+    ON counter_events(compressor_id, register_definition_id, captured_at_utc, id);
 """
 
 
@@ -815,6 +871,56 @@ class SullairDatabase:
                         f"Register {observation.register_key!r} is not in catalog {catalog_version}"
                     )
 
+            counter_metadata = {
+                str(row["register_key"]): row
+                for row in connection.execute(
+                    """SELECT id, register_key, width, unit, raw_type
+                        FROM register_definitions
+                        WHERE catalog_version_id=?
+                          AND category='minute_meters_and_counters'""",
+                    (catalog_id,),
+                )
+            }
+            counter_analysis: dict[int, dict[str, Any]] = {}
+            valid_counter_values: list[tuple[int, int, sqlite3.Row | None]] = []
+            for index, observation in enumerate(observations):
+                metadata = counter_metadata.get(observation.register_key)
+                if metadata is None:
+                    continue
+                current_value, invalid_reason = _counter_sample_value(
+                    observation, width=int(metadata["width"])
+                )
+                previous = connection.execute(
+                    """SELECT captured_at_utc, decoded_numeric,raw_words_json
+                        FROM register_observations
+                        WHERE compressor_id=? AND register_definition_id=?
+                          AND status='ok' AND decoded_numeric IS NOT NULL
+                          AND captured_at_utc<=?
+                        ORDER BY captured_at_utc DESC,id DESC LIMIT 1""",
+                    (
+                        compressor_id,
+                        int(metadata["id"]),
+                        _timestamp(observation.captured_at_utc or finished),
+                    ),
+                ).fetchone()
+                if current_value is not None:
+                    valid_counter_values.append((index, current_value, previous))
+                counter_analysis[index] = {
+                    "metadata": metadata,
+                    "value": current_value,
+                    "invalid_reason": invalid_reason,
+                    "previous": previous,
+                }
+            negative_counter_count = sum(
+                previous is not None and value < int(previous["decoded_numeric"])
+                for _index, value, previous in valid_counter_values
+            )
+            likely_replacement = (
+                poll_group == "counters"
+                and len(valid_counter_values) >= 5
+                and negative_counter_count >= math.ceil(len(valid_counter_values) * 0.75)
+            )
+
             success_count = sum(observation.status == "ok" for observation in observations)
             error_count = len(observations) - success_count
             connection.execute(
@@ -841,7 +947,7 @@ class SullairDatabase:
             )
             poll_run_id = int(connection.execute("SELECT last_insert_rowid()").fetchone()[0])
 
-            for observation in observations:
+            for observation_index, observation in enumerate(observations):
                 raw_words = list(observation.raw_words)
                 register_definition_id = definition_ids[observation.register_key]
                 captured_at = _timestamp(observation.captured_at_utc or finished)
@@ -876,6 +982,19 @@ class SullairDatabase:
                         observation.response_ms,
                     ),
                 )
+                counter = counter_analysis.get(observation_index)
+                if counter is not None:
+                    self._record_counter_events(
+                        connection,
+                        compressor_id=compressor_id,
+                        poll_run_id=poll_run_id,
+                        register_definition_id=int(counter["metadata"]["id"]),
+                        source_observation_id=int(observation_cursor.lastrowid),
+                        captured_at_utc=captured_at,
+                        observation=observation,
+                        counter=counter,
+                        possible_controller_replacement=likely_replacement,
+                    )
                 decoder = (definition_decoders or {}).get(observation.register_key)
                 if decoder not in {"mode_code", "state_code", "sts_state_code", "fault_code"}:
                     continue
@@ -946,6 +1065,139 @@ class SullairDatabase:
             connection.commit()
         return poll_run_id
 
+    @staticmethod
+    def _record_counter_events(
+        connection: sqlite3.Connection,
+        *,
+        compressor_id: int,
+        poll_run_id: int,
+        register_definition_id: int,
+        source_observation_id: int,
+        captured_at_utc: str,
+        observation: RegisterObservation,
+        counter: dict[str, Any],
+        possible_controller_replacement: bool,
+    ) -> None:
+        """Persist counter quality and discontinuity events in the poll txn."""
+
+        width = int(counter["metadata"]["width"])
+        maximum = (1 << (width * 16)) - 1
+        modulus = maximum + 1
+        current = counter["value"]
+        previous = counter["previous"]
+        previous_value = (
+            float(previous["decoded_numeric"]) if previous is not None else None
+        )
+        latest_event = connection.execute(
+            """SELECT event_type FROM counter_events
+                WHERE compressor_id=? AND register_definition_id=?
+                  AND captured_at_utc<=?
+                ORDER BY captured_at_utc DESC,id DESC LIMIT 1""",
+            (compressor_id, register_definition_id, captured_at_utc),
+        ).fetchone()
+        common_details: dict[str, Any] = {
+            "counter_width_bits": width * 16,
+            "range_minimum": 0,
+            "range_maximum": maximum,
+            "rollover_modulus": modulus,
+            "previous_observation_utc": (
+                str(previous["captured_at_utc"]) if previous is not None else None
+            ),
+            "previous_raw_words": (
+                json.loads(previous["raw_words_json"])
+                if previous is not None and previous["raw_words_json"] is not None
+                else None
+            ),
+            "current_raw_words": list(observation.raw_words),
+        }
+
+        def add_event(
+            event_type: str,
+            *,
+            details: dict[str, Any],
+            previous_numeric: float | None = previous_value,
+            current_numeric: float | None = (
+                float(current) if current is not None else None
+            ),
+            delta_numeric: float | None = None,
+        ) -> None:
+            connection.execute(
+                """INSERT INTO counter_events (
+                    source_observation_id, compressor_id, poll_run_id,
+                    register_definition_id, captured_at_utc, event_type,
+                    previous_value, current_value, delta_value, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    source_observation_id,
+                    compressor_id,
+                    poll_run_id,
+                    register_definition_id,
+                    captured_at_utc,
+                    event_type,
+                    previous_numeric,
+                    current_numeric,
+                    delta_numeric,
+                    json.dumps(details, sort_keys=True, separators=(",", ":")),
+                ),
+            )
+
+        invalid_reason = counter["invalid_reason"]
+        if invalid_reason is not None:
+            if latest_event is None or latest_event["event_type"] != "invalid_read":
+                add_event(
+                    "invalid_read",
+                    details={
+                        **common_details,
+                        "reason": invalid_reason,
+                        "status": observation.status,
+                        "error_code": observation.error_code,
+                        "error_text": observation.error_text,
+                        "raw_words": list(observation.raw_words),
+                    },
+                    current_numeric=None,
+                )
+            return
+
+        current_value = int(current)
+        if latest_event is not None and latest_event["event_type"] == "invalid_read":
+            add_event(
+                "read_recovered",
+                details={**common_details, "recovered_after_invalid_read": True},
+            )
+
+        if previous_value is None or current_value >= previous_value:
+            return
+
+        delta = float(current_value) - previous_value
+        near_rollover = (
+            previous_value >= maximum * 0.90
+            and current_value <= maximum * 0.10
+        )
+        if near_rollover:
+            event_type = "counter_rollover"
+            delta = float(modulus - int(previous_value) + current_value)
+            details = {
+                **common_details,
+                "detection": "previous at or above 90% of range and current at or below 10%",
+                "negative_raw_delta_is_not_consumption": True,
+            }
+        elif possible_controller_replacement:
+            event_type = "possible_controller_replacement"
+            details = {
+                **common_details,
+                "detection": "at least 75% of at least five valid tracked counters decreased in one poll",
+                "identity_confirmation": "not available from these counter registers; reset and replacement cannot be distinguished",
+                "negative_raw_delta_is_not_consumption": True,
+            }
+        else:
+            event_type = "counter_reset"
+            details = {
+                **common_details,
+                "detection": "counter decreased outside the rollover window",
+                "negative_raw_delta_is_not_consumption": True,
+            }
+        add_event(event_type, details=details, delta_numeric=delta)
+
     def table_counts(self) -> dict[str, int]:
         """Return row counts for operational diagnostics and tests."""
 
@@ -963,6 +1215,7 @@ class SullairDatabase:
             "alarm_events",
             "metric_rollups",
             "discrete_state_events",
+            "counter_events",
         )
         with self._connect() as connection:
             query = " UNION ALL ".join(
@@ -1000,6 +1253,10 @@ class SullairDatabase:
                     FROM register_observations
                     WHERE compressor_id=? AND decoded_numeric IS NOT NULL
                       AND rollup_complete=0 AND captured_at_utc < ?
+                      AND register_definition_id NOT IN (
+                        SELECT id FROM register_definitions
+                        WHERE category='minute_meters_and_counters'
+                      )
                       AND julianday({bucket_expr}) + (? / 86400.0) <= julianday(?)
                       AND NOT EXISTS (
                         SELECT 1 FROM metric_rollups r
@@ -1290,6 +1547,108 @@ class SullairDatabase:
             ).isoformat(timespec="seconds").replace("+00:00", "Z")
             end_epoch = int(end.timestamp())
 
+            if register_key:
+                with self._connect() as connection:
+                    is_counter = connection.execute(
+                        """SELECT 1 FROM register_definitions
+                            WHERE register_key=?
+                              AND category='minute_meters_and_counters'
+                            LIMIT 1""",
+                        (register_key,),
+                    ).fetchone() is not None
+                    if is_counter:
+                        counter_query = """WITH selected AS (
+                            SELECT *,CAST((CAST(strftime('%s',captured_at_utc) AS INTEGER)-?)/?
+                                         AS INTEGER) AS bucket_index
+                            FROM (
+                                SELECT o.id,o.captured_at_utc,o.decoded_numeric,
+                                       1 AS represented_count,
+                                       o.captured_at_utc AS source_start_utc,
+                                       o.captured_at_utc AS source_end_utc,
+                                       0 AS source_resolution_seconds,
+                                       0 AS contains_rollup,
+                                       'counter_last_sample' AS source,
+                                       'last_sample' AS point_time_semantics
+                                FROM register_observations o
+                                JOIN register_definitions d ON d.id=o.register_definition_id
+                                WHERE o.compressor_id=? AND d.register_key=?
+                                  AND o.status='ok' AND o.decoded_numeric IS NOT NULL
+                                  AND o.captured_at_utc>=? AND o.captured_at_utc<?
+                                  AND julianday(o.captured_at_utc)>=julianday(?)
+                                  AND julianday(o.captured_at_utc)<julianday(?)
+                                  AND (o.rollup_complete=0 OR NOT EXISTS (
+                                    SELECT 1 FROM metric_rollups existing
+                                    WHERE existing.compressor_id=o.compressor_id
+                                      AND existing.register_definition_id=o.register_definition_id
+                                      AND existing.bucket_start_utc=strftime(
+                                        '%Y-%m-%dT%H:%M:%SZ',datetime(
+                                          (CAST(strftime('%s',o.captured_at_utc) AS INTEGER)/3600)*3600,
+                                          'unixepoch'))
+                                      AND existing.bucket_seconds=3600
+                                  ))
+                                UNION ALL
+                                SELECT -r.id AS id,
+                                       r.bucket_start_utc AS captured_at_utc,
+                                       r.last_numeric AS decoded_numeric,
+                                       r.sample_count AS represented_count,
+                                       r.bucket_start_utc AS source_start_utc,
+                                       strftime('%Y-%m-%dT%H:%M:%SZ',
+                                         CAST(strftime('%s',r.bucket_start_utc) AS INTEGER)
+                                         + r.bucket_seconds,'unixepoch') AS source_end_utc,
+                                       r.bucket_seconds AS source_resolution_seconds,
+                                       1 AS contains_rollup,
+                                       'legacy_counter_rollup' AS source,
+                                       'interval_last_sample' AS point_time_semantics
+                                FROM metric_rollups r
+                                JOIN register_definitions d ON d.id=r.register_definition_id
+                                WHERE r.compressor_id=? AND d.register_key=?
+                                  AND r.last_numeric IS NOT NULL
+                                  AND r.bucket_start_utc<?
+                                  AND strftime('%Y-%m-%dT%H:%M:%SZ',
+                                    CAST(strftime('%s',r.bucket_start_utc) AS INTEGER)
+                                    + r.bucket_seconds,'unixepoch')>?
+                            ) source_points
+                            WHERE captured_at_utc>=? AND captured_at_utc<?
+                              AND julianday(captured_at_utc)>=julianday(?)
+                              AND julianday(captured_at_utc)<julianday(?)
+                        ), ranked AS (
+                            SELECT *,SUM(represented_count) OVER (
+                                       PARTITION BY bucket_index) AS sample_count,
+                                   COUNT(*) OVER (
+                                       PARTITION BY bucket_index) AS source_point_count,
+                                   MIN(source_start_utc) OVER (
+                                       PARTITION BY bucket_index) AS represented_start_utc,
+                                   MAX(source_end_utc) OVER (
+                                       PARTITION BY bucket_index) AS represented_end_utc,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY bucket_index
+                                       ORDER BY captured_at_utc DESC,id DESC
+                                   ) AS bucket_row
+                            FROM selected
+                        )
+                        SELECT captured_at_utc,decoded_numeric,
+                               decoded_numeric AS minimum_numeric,
+                               decoded_numeric AS maximum_numeric,
+                               sample_count,source_point_count,
+                               ? AS bucket_seconds,
+                               represented_start_utc AS source_start_utc,
+                               represented_end_utc AS source_end_utc,
+                               source_resolution_seconds,contains_rollup,source,
+                               point_time_semantics AS time_semantics
+                        FROM ranked WHERE bucket_row=1
+                        ORDER BY captured_at_utc,id LIMIT ?"""
+                        rows = connection.execute(
+                            counter_query,
+                            (
+                                start_epoch, bucket_seconds, compressor_id, register_key,
+                                indexed_start, indexed_end, start_iso, end_iso,
+                                compressor_id, register_key, end_iso, start_iso,
+                                indexed_start, indexed_end, start_iso, end_iso,
+                                bucket_seconds, limit,
+                            ),
+                        ).fetchall()
+                        return [dict(row) for row in rows]
+
             query = """
                 WITH history_points AS (
                     SELECT
@@ -1531,6 +1890,43 @@ class SullairDatabase:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def counter_history_events(
+        self,
+        *,
+        compressor_id: int,
+        start_utc: str,
+        end_utc: str,
+        register_key: str | None = None,
+        limit: int = 5_000,
+    ) -> list[dict[str, Any]]:
+        """Return retained counter anomalies and invalid-read transitions."""
+
+        start = _parse_utc_timestamp(start_utc, field_name="start_utc")
+        end = _parse_utc_timestamp(end_utc, field_name="end_utc")
+        if end <= start:
+            raise ValueError("end_utc must be later than start_utc")
+        start_iso = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        end_iso = end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        limit = max(1, min(int(limit), 5_000))
+        query = """SELECT e.id,e.source_observation_id,e.captured_at_utc,e.event_type,
+                          e.previous_value,e.current_value,e.delta_value,e.details_json,
+                          d.register_key,d.description,d.unit
+                   FROM counter_events e
+                   JOIN register_definitions d ON d.id=e.register_definition_id
+                   WHERE e.compressor_id=? AND e.captured_at_utc>=? AND e.captured_at_utc<?"""
+        params: list[Any] = [compressor_id, start_iso, end_iso]
+        if register_key:
+            query += " AND d.register_key=?"
+            params.append(register_key)
+        query += " ORDER BY e.captured_at_utc,e.id LIMIT ?"
+        params.append(limit + 1)
+        with self._connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+        events = [dict(row) for row in rows]
+        for event in events:
+            event["details"] = json.loads(event.pop("details_json"))
+        return events
+
     def discrete_history_events(
         self,
         *,
@@ -1686,6 +2082,13 @@ class SullairDatabase:
                     ORDER BY captured_at_utc,id LIMIT ?)""",
                 (compressor_id, before_utc, limit),
             )
+            counter_event_cursor = connection.execute(
+                """DELETE FROM counter_events WHERE id IN (
+                    SELECT id FROM counter_events
+                    WHERE compressor_id=? AND captured_at_utc < ?
+                    ORDER BY captured_at_utc,id LIMIT ?)""",
+                (compressor_id, before_utc, limit),
+            )
             poll_cursor = connection.execute(
                 """
                 DELETE FROM poll_runs
@@ -1701,7 +2104,8 @@ class SullairDatabase:
             return sum(
                 max(0, int(cursor.rowcount))
                 for cursor in (
-                    observation_cursor, rollup_cursor, discrete_cursor, poll_cursor
+                    observation_cursor, rollup_cursor, discrete_cursor,
+                    counter_event_cursor, poll_cursor,
                 )
             )
 
@@ -1720,6 +2124,10 @@ class SullairDatabase:
                 ),
                 connection.execute(
                     "DELETE FROM discrete_state_events WHERE compressor_id=?",
+                    (compressor_id,),
+                ),
+                connection.execute(
+                    "DELETE FROM counter_events WHERE compressor_id=?",
                     (compressor_id,),
                 ),
                 connection.execute(

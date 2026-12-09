@@ -198,7 +198,9 @@ def register_preview_payload(identifier):
             client.close()
 
 
-def _add_history_gap_markers(observations, offline_intervals, *, gap_threshold_seconds):
+def _add_history_gap_markers(
+    observations, offline_intervals, *, gap_threshold_seconds, counter_events=()
+):
     """Add null chart points where a line would otherwise span missing data."""
 
     if len(observations) < 2:
@@ -212,11 +214,32 @@ def _add_history_gap_markers(observations, offline_intervals, *, gap_threshold_s
         (parse_time(row['started_at_utc']), parse_time(row['finished_at_utc']))
         for row in offline_intervals
     ]
+    counter_events = sorted(
+        counter_events, key=lambda row: row['captured_at_utc']
+    )
+    event_index = 0
     result = []
     for previous, current in zip(points, points[1:]):
         result.append(previous)
         previous_time = parse_time(previous['captured_at_utc'])
         current_time = parse_time(current['captured_at_utc'])
+        while event_index < len(counter_events):
+            event = counter_events[event_index]
+            event_time = parse_time(event['captured_at_utc'])
+            if event_time <= previous_time:
+                event_index += 1
+                continue
+            if event_time > current_time:
+                break
+            result.append({
+                'captured_at_utc': event['captured_at_utc'],
+                'decoded_numeric': None,
+                'status': 'gap',
+                'source': 'counter_event_marker',
+                'gap_reason': 'counter_discontinuity',
+                'counter_event_type': event['event_type'],
+            })
+            event_index += 1
         gap_seconds = (current_time - previous_time).total_seconds()
         overlapping_outage = any(
             outage_start < current_time and outage_end > previous_time
@@ -256,9 +279,15 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         start_utc=start_utc,
         end_utc=end_utc,
     )
-    expected_interval_seconds = float(
-        COLLECTOR.collection_settings()['history_interval_seconds']
-    )
+    collection_settings = COLLECTOR.collection_settings()
+    counter_keys = {
+        point.register_key for point in PILOT_TELEMETRY
+        if point.poll_group == 'counter'
+    }
+    expected_interval_seconds = float(collection_settings[
+        'counter_interval_seconds' if register_key in counter_keys
+        else 'history_interval_seconds'
+    ])
     resolution_seconds = (
         int(observations[0]['bucket_seconds']) if observations else None
     )
@@ -275,6 +304,17 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         )
         if register_key else []
     )
+    counter_events = (
+        DATABASE.counter_history_events(
+            compressor_id=COLLECTOR.compressor_id,
+            register_key=register_key,
+            start_utc=start_utc,
+            end_utc=end_utc,
+        )
+        if register_key else []
+    )
+    counter_events_truncated = len(counter_events) > 5_000
+    counter_events = counter_events[:5_000]
     represented_sample_count = sum(
         int(observation.get('sample_count', 1))
         for observation in observations
@@ -283,6 +323,7 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         observations,
         offline_intervals,
         gap_threshold_seconds=gap_threshold_seconds,
+        counter_events=counter_events,
     )
     return {
         'register_key': register_key,
@@ -294,6 +335,8 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         'expected_interval_seconds': expected_interval_seconds,
         'gap_threshold_seconds': gap_threshold_seconds,
         'offline_intervals': offline_intervals,
+        'counter_events': counter_events,
+        'counter_events_truncated': counter_events_truncated,
         'downsampled': any(
             int(observation.get('source_point_count', 1)) > 1
             or int(observation.get('sample_count', 1)) > 1
