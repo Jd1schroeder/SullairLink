@@ -49,6 +49,15 @@ export type Observation = {
   bucket_seconds?: number
   gap_reason?: 'offline_poll' | 'sampling_gap'
   gap_seconds?: number
+  minimum_numeric?: number | null
+  maximum_numeric?: number | null
+  bucket_start_utc?: string
+  bucket_end_utc?: string
+  source_start_utc?: string
+  source_end_utc?: string
+  source_resolution_seconds?: number
+  contains_rollup?: boolean
+  time_semantics?: 'sample' | 'interval_average'
 }
 export type HistoryPayload = {
   register_key?: string | null

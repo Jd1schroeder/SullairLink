@@ -16,6 +16,46 @@ from sullairlink.web.dashboard import (
 
 
 class DashboardUiTests(unittest.TestCase):
+    def test_history_payload_exposes_rollup_extrema_and_interval_semantics(self):
+        observation = {
+            "captured_at_utc": "2026-12-01T00:30:00.000Z",
+            "decoded_numeric": 55.0,
+            "minimum_numeric": 10.0,
+            "maximum_numeric": 100.0,
+            "sample_count": 2,
+            "source_point_count": 1,
+            "source": "range_bucket",
+            "bucket_seconds": 2,
+            "bucket_start_utc": "2026-12-01T00:00:00.000Z",
+            "bucket_end_utc": "2026-12-01T00:00:02Z",
+            "source_start_utc": "2026-12-01T00:00:00Z",
+            "source_end_utc": "2026-12-01T01:00:00Z",
+            "source_resolution_seconds": 3600,
+            "contains_rollup": 1,
+            "time_semantics": "interval_average",
+        }
+        collector = type("Collector", (), {
+            "compressor_id": 7,
+            "collection_settings": lambda self: {
+                "history_retention_days": 365,
+                "history_interval_seconds": 30,
+            },
+        })()
+        with patch.object(dashboard, "COLLECTOR", collector), \
+                patch.object(dashboard.DATABASE, "history_observations", return_value=[observation]), \
+                patch.object(dashboard.DATABASE, "history_offline_intervals", return_value=[]):
+            payload = dashboard.history_payload(
+                "package_discharge_pressure",
+                "2026-12-01T00:00:00Z",
+                "2026-12-02T00:00:00Z",
+            )
+
+        self.assertEqual(payload["observations"][0]["minimum_numeric"], 10.0)
+        self.assertEqual(payload["observations"][0]["maximum_numeric"], 100.0)
+        self.assertEqual(payload["observations"][0]["source_resolution_seconds"], 3600)
+        self.assertEqual(payload["observations"][0]["time_semantics"], "interval_average")
+        self.assertTrue(payload["downsampled"])
+
     def test_trend_gap_markers_keep_jitter_connected_and_break_long_gaps(self):
         readings = [
             {"captured_at_utc": "2026-12-01T00:00:00Z", "decoded_numeric": 1.0},
@@ -59,6 +99,8 @@ class DashboardUiTests(unittest.TestCase):
         self.assertIn('Data export', built_js)
         self.assertIn('Configure data export', built_js)
         self.assertIn('HTTP method', built_js)
+        self.assertIn('Minimum to maximum range', built_js)
+        self.assertIn('Interval average', built_js)
         self.assertNotIn('/api/extended', built_js)
         self.assertNotIn('/api/vfd-scan', built_js)
 

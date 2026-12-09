@@ -152,15 +152,27 @@ const trendDisplayUnit = computed(() => {
   return ['degf', 'degc'].includes(unit.toLowerCase()) ? `\u00b0${displaySettings.value.temperatureUnit}` : unit || 'Unit not specified'
 })
 const historyCoverage = computed(() => {
-  const times = history.value.map((item) => new Date(item.captured_at_utc).getTime()).filter(Number.isFinite)
+  const times = history.value.flatMap((item) => [
+    new Date(item.source_start_utc || item.captured_at_utc).getTime(),
+    new Date(item.source_end_utc || item.captured_at_utc).getTime(),
+  ]).filter(Number.isFinite)
   if (!times.length) return 'No timestamp coverage available'
   const earliest = Math.min(...times)
   const latest = Math.max(...times)
   return `${formatTimestamp(new Date(earliest).toISOString())} to ${formatTimestamp(new Date(latest).toISOString())}`
 })
 const historyResolutionLabel = computed(() => {
-  if (historyDownsampled.value && historyResolutionSeconds.value) {
-    return `Averaged into ~${formatDuration(historyResolutionSeconds.value)} bins from ${historyRepresentedSamples.value.toLocaleString()} readings`
+  if (historyDownsampled.value) {
+    const rangeResolution = historyResolutionSeconds.value
+      ? `~${formatDuration(historyResolutionSeconds.value)} range bins`
+      : ''
+    const sourceResolutions = [...new Set(history.value
+      .filter((item) => item.contains_rollup && item.source_resolution_seconds)
+      .map((item) => Number(item.source_resolution_seconds)))]
+    const rollupResolution = sourceResolutions.length
+      ? `; rollup intervals up to ${formatDuration(Math.max(...sourceResolutions))}`
+      : ''
+    return `Averaged into ${rangeResolution}${rollupResolution} from ${historyRepresentedSamples.value.toLocaleString()} readings`
   }
   return `${history.value.length.toLocaleString()} points in selected range`
 })
@@ -538,7 +550,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="historyError" class="notice" role="alert">{{ historyError }}</div>
           <TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" :time-zone="displaySettings.timeZone" />
-          <p class="muted trend-gap-note">Line breaks mark offline polls or gaps longer than {{ historyGapThresholdSeconds ? `${formatDuration(historyGapThresholdSeconds)} (${(historyGapThresholdSeconds / 60).toFixed(1)} minutes)` : 'the expected interval' }}. No values are interpolated.</p>
+          <p class="muted trend-gap-note">Shading shows the contributing minimum to maximum; interval averages are placed at the midpoint of their represented time span. Line breaks mark offline polls or gaps longer than {{ historyGapThresholdSeconds ? `${formatDuration(historyGapThresholdSeconds)} (${(historyGapThresholdSeconds / 60).toFixed(1)} minutes)` : 'the expected interval' }}. No values are interpolated.</p>
         </div>
         <div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div>
       </section>

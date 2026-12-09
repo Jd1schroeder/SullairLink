@@ -297,6 +297,7 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         'downsampled': any(
             int(observation.get('source_point_count', 1)) > 1
             or int(observation.get('sample_count', 1)) > 1
+            or bool(observation.get('contains_rollup'))
             for observation in observations
         ),
     }

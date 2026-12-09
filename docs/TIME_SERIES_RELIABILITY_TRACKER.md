@@ -96,7 +96,7 @@ suite: 43 tests passed. Frontend typecheck and production build passed.
 ### 3. Rollup trends hide extrema and imply point timestamps
 
 **Priority:** High  
-**Status:** Open  
+**Status:** Complete
 **Evidence:** `src/sullairlink/storage/database.py`
 (`rollup_numeric_history_before` stores first/minimum/average/maximum/last;
 `history_observations` returns only `average_numeric` at
@@ -109,16 +109,25 @@ the bucket start also looks like an instantaneous measurement at that time.
 
 **Acceptance criteria:**
 
-- [ ] The API retains rollup provenance, bucket start, bucket duration, and
+- [x] The API retains rollup provenance, bucket start, bucket duration, and
       the rollup statistics needed by the display.
-- [ ] The trend identifies rollup points and their time resolution.
-- [ ] The display exposes min/max (for example, as a range or band) when
+- [x] The trend identifies rollup points and their time resolution.
+- [x] The display exposes min/max (for example, as a range or band) when
       showing aggregated history; it does not present an interval average as
       an exact instantaneous sample.
-- [ ] Tests verify that rollup extrema and bucket metadata survive the API
+- [x] Tests verify that rollup extrema and bucket metadata survive the API
       response and are rendered or otherwise clearly communicated.
 
-**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+**Completion evidence:** Range-history observations retain requested bucket
+bounds, contributing source bounds, source resolution, rollup provenance,
+sample count, and min/max. Aggregate timestamps use the midpoint of the
+contributing span and are labeled `interval_average`; single raw readings keep
+sample semantics. The trend draws a muted min-to-max envelope, and tooltips
+show the interval bounds, average, and extrema. `tests/test_database.py`
+verifies extrema, provenance, 3,600-second resolution, and midpoint semantics
+after raw purge; `tests/test_dashboard_ui.py` verifies API payload retention
+and visible chart labels. Full Python suite: 45 tests passed. Frontend
+typecheck and production build passed.
 
 ### 4. Structured fault, mode, and state history is not retained long term
 

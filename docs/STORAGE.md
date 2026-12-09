@@ -36,9 +36,12 @@ is bounded to at most 2,000 time buckets spanning the requested interval;
 readings within each bucket are combined using a sample-count-weighted average
 and the UI reports the effective bucket width and represented reading count.
 This keeps older history reachable without returning only the latest rows.
-It is still a lossy overview: averages can hide within-bucket extrema, so use
-raw history for detailed analysis and do not interpret bucket averages as
-instantaneous readings. Trend lines break at recorded offline polls for the
+Each history point retains its requested bucket bounds, contributing source
+bounds, source resolution, rollup provenance, and numeric minimum and maximum.
+The trend shows the minimum-to-maximum envelope as muted shading and places
+an interval average at the midpoint of its represented time span. This retains
+extrema but cannot show their order or timing within the interval; use raw
+history for detailed analysis. Trend lines break at recorded offline polls for the
 selected register's poll group and at gaps longer than `max(2.5 × configured
 history interval, 2 × bucket width)`. Shorter timing jitter stays connected.
 Breaks are null chart points; values are never interpolated across missing

@@ -38,13 +38,24 @@ function formatChartTime(value: unknown) {
   }
 }
 function formatTooltip(params: unknown, unit: string) {
-  const point = (Array.isArray(params) ? params[0] : params) as { value?: unknown; axisValue?: unknown } | undefined
+  const list = Array.isArray(params) ? params : [params]
+  const point = list.find((candidate) =>
+    (candidate as { seriesName?: string } | undefined)?.seriesName === 'Average'
+  ) as { value?: unknown; axisValue?: unknown } | undefined
   if (!point) return ''
   const tuple = Array.isArray(point.value) ? point.value : undefined
   const timestamp = tuple?.[0] ?? point.axisValue
   const value = Number(tuple?.[1] ?? point.value)
   if (!Number.isFinite(value)) return ''
   const safeUnit = unit.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character] || character)
+  const timeSemantics = tuple?.[6]
+  const minimum = Number(tuple?.[2])
+  const maximum = Number(tuple?.[3])
+  const intervalStart = tuple?.[4]
+  const intervalEnd = tuple?.[5]
+  if (timeSemantics === 'interval_average') {
+    return `${formatChartTime(intervalStart)} – ${formatChartTime(intervalEnd)}<br />Interval average: ${value.toFixed(2)}${safeUnit ? ` ${safeUnit}` : ''}<br />Range: ${displayedValue(minimum).toFixed(2)} to ${displayedValue(maximum).toFixed(2)}${safeUnit ? ` ${safeUnit}` : ''}`
+  }
   return `${formatChartTime(timestamp)}<br />${value.toFixed(2)}${safeUnit ? ` ${safeUnit}` : ''}`
 }
 
@@ -58,7 +69,23 @@ function renderChart() {
     .filter((item) => item.status === 'gap' || (item.decoded_numeric !== null && item.decoded_numeric !== undefined))
     .slice()
     .sort((left, right) => left.captured_at_utc.localeCompare(right.captured_at_utc))
-    .map((item) => [item.captured_at_utc, item.status === 'gap' ? null : displayedValue(item.decoded_numeric)])
+    .map((item) => {
+      if (item.status === 'gap') return [item.captured_at_utc, null, null, null, null, null, null]
+      return [
+        item.captured_at_utc,
+        displayedValue(item.decoded_numeric),
+        displayedValue(item.minimum_numeric ?? item.decoded_numeric),
+        displayedValue(item.maximum_numeric ?? item.decoded_numeric),
+        item.source_start_utc || item.captured_at_utc,
+        item.source_end_utc || item.captured_at_utc,
+        item.time_semantics || 'sample',
+      ]
+    })
+  const lowerRangeData = data.map((point) => [point[0], point[2]])
+  const rangeSpanData = data.map((point) => [
+    point[0],
+    point[2] === null || point[3] === null ? null : Number(point[3]) - Number(point[2]),
+  ])
   chart.setOption({
     animation: false,
     backgroundColor: '#edf0f1',
@@ -67,7 +94,11 @@ function renderChart() {
     xAxis: { type: 'time', boundaryGap: false, axisLine: { lineStyle: { color: '#778187' } }, axisTick: { lineStyle: { color: '#778187' } }, axisLabel: { color: '#5e696e', hideOverlap: true, formatter: (value: string | number) => formatChartTime(value) }, splitLine: { show: false } },
     yAxis: { type: 'value', scale: true, name: unit || '', nameTextStyle: { color: '#5e696e' }, axisLine: { show: true, lineStyle: { color: '#778187' } }, axisLabel: { color: '#5e696e' }, splitLine: { lineStyle: { color: '#d6dcde' } } },
     dataZoom: [{ type: 'inside', filterMode: 'none' }, { type: 'slider', height: 16, bottom: 18, labelFormatter: (value: number) => formatChartTime(value), borderColor: '#aeb8bd', backgroundColor: '#e1e6e8', fillerColor: '#c5d2d6', handleStyle: { color: '#2f6474' }, textStyle: { color: '#5e696e' } }],
-    series: [{ type: 'line', data, showSymbol: false, smooth: false, connectNulls: false, lineStyle: { color: '#2f6474', width: 2 }, itemStyle: { color: '#2f6474' }, emphasis: { focus: 'series' } }],
+    series: [
+      { name: 'Range minimum', type: 'line', data: lowerRangeData, stack: 'trend-range', showSymbol: false, lineStyle: { opacity: 0 }, areaStyle: { opacity: 0 }, emphasis: { disabled: true }, tooltip: { show: false } },
+      { name: 'Minimum to maximum range', type: 'line', data: rangeSpanData, stack: 'trend-range', showSymbol: false, lineStyle: { opacity: 0 }, areaStyle: { color: 'rgba(47, 100, 116, 0.20)' }, emphasis: { disabled: true }, tooltip: { show: false } },
+      { name: 'Average', type: 'line', data, encode: { x: 0, y: 1 }, showSymbol: false, smooth: false, connectNulls: false, lineStyle: { color: '#2f6474', width: 2 }, itemStyle: { color: '#2f6474' }, emphasis: { focus: 'series' } },
+    ],
   }, true)
 }
 function resize() {

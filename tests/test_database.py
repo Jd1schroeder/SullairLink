@@ -335,10 +335,70 @@ class DatabaseTests(unittest.TestCase):
             self.assertLessEqual(len(history), 100)
             self.assertEqual(sum(row["sample_count"] for row in history), 1201)
             self.assertEqual(sum(row["source_point_count"] for row in history), 1201)
-            self.assertEqual(history[0]["captured_at_utc"], "2020-01-01T00:00:00.000Z")
+            self.assertEqual(history[0]["source_start_utc"], "2020-01-01T00:00:00.000Z")
+            self.assertEqual(history[0]["bucket_start_utc"], "2020-01-01T00:00:00.000Z")
+            self.assertEqual(history[0]["time_semantics"], "interval_average")
             self.assertGreater(history[-1]["captured_at_utc"], "2020-01-01T00:00:00.000Z")
             self.assertTrue(all(row["source"] == "range_bucket" for row in history))
             self.assertTrue(all(row["bucket_seconds"] > 0 for row in history))
+
+    def test_range_history_preserves_rollup_extrema_and_time_interval(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="fast",
+                source="test",
+                connection_state="connected",
+                observations=(
+                    RegisterObservation(
+                        register_key="package_discharge_pressure",
+                        decoded_numeric=10.0,
+                        captured_at_utc="2020-01-01T00:05:00Z",
+                    ),
+                    RegisterObservation(
+                        register_key="package_discharge_pressure",
+                        decoded_numeric=100.0,
+                        captured_at_utc="2020-01-01T00:35:00Z",
+                    ),
+                ),
+                started_at_utc="2020-01-01T00:35:00Z",
+                finished_at_utc="2020-01-01T00:35:01Z",
+            )
+            database.rollup_numeric_history_before(
+                compressor_id=compressor_id,
+                before_utc="2021-01-01T00:00:00Z",
+                bucket_seconds=3600,
+            )
+            database.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2019-01-01T00:00:00Z",
+                raw_before_utc="2021-01-01T00:00:00Z",
+            )
+
+            history = database.history_observations(
+                compressor_id=compressor_id,
+                register_key="package_discharge_pressure",
+                start_utc="2020-01-01T00:00:00Z",
+                end_utc="2020-01-01T01:00:00Z",
+                limit=2_000,
+            )
+
+            self.assertEqual(len(history), 1)
+            point = history[0]
+            self.assertEqual(point["decoded_numeric"], 55.0)
+            self.assertEqual(point["minimum_numeric"], 10.0)
+            self.assertEqual(point["maximum_numeric"], 100.0)
+            self.assertTrue(point["contains_rollup"])
+            self.assertEqual(point["source_resolution_seconds"], 3600)
+            self.assertEqual(point["source_start_utc"], "2020-01-01T00:00:00Z")
+            self.assertEqual(point["source_end_utc"], "2020-01-01T01:00:00Z")
+            self.assertEqual(point["captured_at_utc"], "2020-01-01T00:30:00.000Z")
+            self.assertEqual(point["time_semantics"], "interval_average")
 
     def test_range_history_requires_valid_ordered_offset_aware_bounds(self):
         with self.database_fixture() as directory:

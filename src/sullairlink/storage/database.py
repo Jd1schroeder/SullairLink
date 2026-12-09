@@ -1070,6 +1070,7 @@ class SullairDatabase:
             indexed_end = datetime.fromtimestamp(
                 int(end.timestamp()) + 3, timezone.utc
             ).isoformat(timespec="seconds").replace("+00:00", "Z")
+            end_epoch = int(end.timestamp())
 
             query = """
                 WITH history_points AS (
@@ -1077,6 +1078,12 @@ class SullairDatabase:
                         o.captured_at_utc,
                         o.decoded_numeric,
                         1 AS represented_count,
+                        o.decoded_numeric AS minimum_numeric,
+                        o.decoded_numeric AS maximum_numeric,
+                        o.captured_at_utc AS source_start_utc,
+                        o.captured_at_utc AS source_end_utc,
+                        0 AS source_resolution_seconds,
+                        0 AS contains_rollup,
                         o.compressor_id,
                         o.register_definition_id
                     FROM register_observations o
@@ -1087,6 +1094,16 @@ class SullairDatabase:
                         r.bucket_start_utc AS captured_at_utc,
                         r.average_numeric AS decoded_numeric,
                         r.sample_count AS represented_count,
+                        r.minimum_numeric,
+                        r.maximum_numeric,
+                        r.bucket_start_utc AS source_start_utc,
+                        strftime(
+                            '%Y-%m-%dT%H:%M:%SZ',
+                            CAST(strftime('%s', r.bucket_start_utc) AS INTEGER) + r.bucket_seconds,
+                            'unixepoch'
+                        ) AS source_end_utc,
+                        r.bucket_seconds AS source_resolution_seconds,
+                        1 AS contains_rollup,
                         r.compressor_id,
                         r.register_definition_id
                     FROM metric_rollups r
@@ -1097,6 +1114,12 @@ class SullairDatabase:
                         h.captured_at_utc,
                         h.decoded_numeric,
                         h.represented_count,
+                        h.minimum_numeric,
+                        h.maximum_numeric,
+                        h.source_start_utc,
+                        h.source_end_utc,
+                        h.source_resolution_seconds,
+                        h.contains_rollup,
                         h.register_definition_id
                     FROM history_points h
                     JOIN register_definitions d ON d.id=h.register_definition_id
@@ -1112,22 +1135,39 @@ class SullairDatabase:
                             AS INTEGER
                         ) AS bucket_index,
                         decoded_numeric,
-                        represented_count
+                        represented_count,
+                        minimum_numeric,
+                        maximum_numeric,
+                        source_start_utc,
+                        source_end_utc,
+                        source_resolution_seconds,
+                        contains_rollup
                     FROM selected_points
                 )
                 SELECT
-                    CASE WHEN bucket_index=0 THEN ? ELSE
+                    CASE WHEN bucket_index=0 THEN ? ELSE strftime(
+                        '%Y-%m-%dT%H:%M:%SZ',
+                        ? + bucket_index * ?,
+                        'unixepoch'
+                    ) END AS bucket_start_utc,
+                    CASE WHEN (? + (bucket_index + 1) * ?) >= ? THEN ? ELSE
                         strftime(
                             '%Y-%m-%dT%H:%M:%SZ',
-                            ? + bucket_index * ?,
+                            ? + (bucket_index + 1) * ?,
                             'unixepoch'
                         )
-                    END AS captured_at_utc,
+                    END AS bucket_end_utc,
                     SUM(decoded_numeric * represented_count)
                         / SUM(represented_count) AS decoded_numeric,
+                    MIN(minimum_numeric) AS minimum_numeric,
+                    MAX(maximum_numeric) AS maximum_numeric,
                     SUM(represented_count) AS sample_count,
                     COUNT(*) AS source_point_count,
                     ? AS bucket_seconds,
+                    MIN(source_start_utc) AS source_start_utc,
+                    MAX(source_end_utc) AS source_end_utc,
+                    MAX(source_resolution_seconds) AS source_resolution_seconds,
+                    MAX(contains_rollup) AS contains_rollup,
                     'range_bucket' AS source
                 FROM bucketed
                 GROUP BY bucket_index
@@ -1148,12 +1188,40 @@ class SullairDatabase:
                 start_iso,
                 start_epoch,
                 bucket_seconds,
+                start_epoch,
+                bucket_seconds,
+                end_epoch,
+                end_iso,
+                start_epoch,
+                bucket_seconds,
                 bucket_seconds,
                 limit,
             ]
             with self._connect() as connection:
                 rows = connection.execute(query, params).fetchall()
-            return [dict(row) for row in rows]
+            results = [dict(row) for row in rows]
+            for row in results:
+                source_start = _parse_utc_timestamp(
+                    str(row["source_start_utc"]), field_name="source_start_utc"
+                )
+                source_end = _parse_utc_timestamp(
+                    str(row["source_end_utc"]), field_name="source_end_utc"
+                )
+                has_interval_average = (
+                    bool(row["contains_rollup"])
+                    or int(row["source_point_count"]) > 1
+                )
+                timestamp = (
+                    source_start + (source_end - source_start) / 2
+                    if has_interval_average else source_start
+                )
+                row["captured_at_utc"] = timestamp.isoformat(
+                    timespec="milliseconds"
+                ).replace("+00:00", "Z")
+                row["time_semantics"] = (
+                    "interval_average" if has_interval_average else "sample"
+                )
+            return results
 
         query = """
             SELECT h.*, d.register_key, d.tag, d.description, d.metric
