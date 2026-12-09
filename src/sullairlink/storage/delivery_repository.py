@@ -10,11 +10,12 @@ from typing import Any
 
 
 class DeliveryRepository:
-    """Own outbox and non-secret delivery-setting persistence.
+    """Own persistence for the remote-delivery lifecycle.
 
-    The connection factory is supplied by ``SullairDatabase`` so delivery
-    operations share its SQLite configuration, timestamp functions, and
-    transaction behavior.
+    ``SullairDatabase`` supplies the connection factory so every operation
+    uses the database's time functions, pragmas, and timeout policy. This
+    repository owns outbox/settings SQL; the database facade retains the
+    caller-facing API. Each mutation commits its work on one connection.
     """
 
     def __init__(
@@ -38,7 +39,12 @@ class DeliveryRepository:
         observation_id: int | None = None,
         stored_at_utc: str | None = None,
     ) -> int:
-        """Queue one record; ``event_id`` makes retries idempotent."""
+        """Queue one record without replacing an event already in the outbox.
+
+        ``event_id`` is the idempotency key. An enqueue retry therefore returns
+        the original row id and payload rather than duplicating or rewriting it.
+        Capture, local storage, and queue times remain separate lifecycle facts.
+        """
 
         stored = self._normalize_timestamp(stored_at_utc, field_name="stored_at_utc")
         captured = self._normalize_timestamp(
@@ -77,7 +83,12 @@ class DeliveryRepository:
         error: str | None = None,
         next_attempt_at_utc: str | None = None,
     ) -> None:
-        """Record send, acknowledgement, and retry lifecycle timestamps."""
+        """Record one delivery attempt and its outcome.
+
+        A missing optional timestamp leaves its existing sent/acknowledged
+        value intact. Retry time is retained only for failed events; attempt
+        count and last-attempt time advance for every accepted status update.
+        """
 
         if status not in {"pending", "sent", "acknowledged", "failed"}:
             raise ValueError(f"Unsupported export status: {status}")
@@ -121,7 +132,12 @@ class DeliveryRepository:
             connection.commit()
 
     def pending_exports(self, *, limit: int = 20) -> list[dict[str, Any]]:
-        """Return queued envelopes and failed rows whose retry time is due."""
+        """Return queued events and failed events that are due for retry.
+
+        The hard cap keeps one delivery pass bounded even if a caller supplies
+        an unexpectedly large batch size. UTC microsecond ordering handles
+        older rows that may contain explicit offsets.
+        """
 
         with self._connect() as connection:
             rows = connection.execute(
@@ -168,7 +184,11 @@ class DeliveryRepository:
         before_utc: str,
         limit: int = 10_000,
     ) -> int:
-        """Delete a bounded batch of old acknowledged payloads only."""
+        """Delete a bounded batch of expired acknowledged payloads.
+
+        Pending, failed, and sent-but-unacknowledged rows are deliberately
+        outside this retention path so a remote outage cannot erase work.
+        """
 
         before = self._normalize_timestamp(before_utc, field_name="before_utc")
         limit = max(1, min(int(limit), 50_000))
@@ -201,7 +221,7 @@ class DeliveryRepository:
         return {str(row["key"]): str(row["value"]) for row in rows}
 
     def save_delivery_settings(self, settings: dict[str, Any]) -> None:
-        """Persist non-secret delivery settings in the local database."""
+        """Persist non-secret settings with one update time for the batch."""
 
         now = self._now()
         with self._connect() as connection:
