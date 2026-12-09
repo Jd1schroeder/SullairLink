@@ -8,7 +8,7 @@ import type { Observation } from '../api'
 
 echarts.use([LineChart, DataZoomComponent, GridComponent, TooltipComponent, SVGRenderer])
 
-const props = defineProps<{ observations: Observation[]; unit?: string; temperatureUnit?: string; timeZone?: string }>()
+const props = defineProps<{ observations: Observation[]; loading?: boolean; unit?: string; temperatureUnit?: string; timeZone?: string }>()
 const host = ref<HTMLElement | null>(null)
 let chart: echarts.ECharts | null = null
 let resizeObserver: ResizeObserver | null = null
@@ -122,4 +122,4 @@ onMounted(async () => {
 watch(() => [props.observations, props.unit, props.temperatureUnit, props.timeZone], renderChart, { deep: true })
 onBeforeUnmount(() => { window.removeEventListener('resize', resize); resizeObserver?.disconnect(); chart?.dispose(); chart = null })
 </script>
-<template><div ref="host" class="trend-chart"><div v-if="!observations.length" class="empty">No recorded history for this register yet.</div></div></template>
+<template><div ref="host" class="trend-chart"><div v-if="!observations.length" class="empty">{{ loading ? 'Loading trend…' : 'No recorded history for this register yet.' }}</div></div></template>

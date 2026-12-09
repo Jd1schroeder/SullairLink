@@ -65,6 +65,7 @@ const LIVE_REFRESH_MS = 5000
 const liveClock = ref(Date.now())
 let metadataLoaded = false
 let refreshActive = false
+// Only the newest trend selection may update the page; older network responses can finish later.
 let historyRequestId = 0
 
 const pageInfo: Record<View, [string, string]> = {
@@ -409,15 +410,30 @@ async function loadHistory() {
   historyError.value = ''
   discreteHistoryError.value = ''
   const requestedRange = selectedHistoryRange()
+  // Clear the prior metric/range immediately so its line cannot appear under the new heading.
+  // Reset the summary fields too; they describe the observations below, not the request in flight.
+  history.value = []
+  historyRange.value = requestedRange
+  historyResolutionSeconds.value = null
+  historyRepresentedSamples.value = 0
+  historyDownsampled.value = false
+  historyGapThresholdSeconds.value = null
+  counterHistoryEvents.value = []
+  counterHistoryEventsTruncated.value = false
+  discreteHistory.value = []
+  discreteHistoryTruncated.value = false
   try {
     const query = new URLSearchParams({ start: requestedRange.start_utc, end: requestedRange.end_utc })
     const historyRequest = trendKey.value
       ? api<HistoryPayload>(`/api/history?${new URLSearchParams({ key: trendKey.value, start: requestedRange.start_utc, end: requestedRange.end_utc })}`)
       : Promise.resolve(null)
+    // Numeric and discrete history are independent; one endpoint can still populate its own view
+    // when the other fails, so settle both requests instead of rejecting the whole trend page.
     const [historyResult, discreteResult] = await Promise.allSettled([
       historyRequest,
       api<DiscreteHistoryPayload>(`/api/discrete-history?${query.toString()}`),
     ])
+    // A slower response for an earlier selection must never replace the currently requested data.
     if (requestId !== historyRequestId) return
     if (historyResult.status === 'fulfilled' && historyResult.value) {
       const result = historyResult.value
@@ -614,7 +630,7 @@ onBeforeUnmount(() => {
             <div class="trend-summary"><span class="pill">{{ trendDisplayUnit }}</span><span class="muted">{{ historyResolutionLabel }}</span></div>
           </div>
           <div v-if="historyError" class="notice" role="alert">{{ historyError }}</div>
-          <TrendChart :observations="history" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" :time-zone="displaySettings.timeZone" />
+          <TrendChart :observations="history" :loading="historyLoading" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" :time-zone="displaySettings.timeZone" />
           <p class="muted trend-gap-note">Shading shows the contributing minimum to maximum; interval averages are placed at the midpoint of their represented time span. Counter trends use the last valid sample in each display bucket. Line breaks mark counter resets, rollovers, invalid reads, offline polls, or gaps longer than {{ historyGapThresholdSeconds ? `${formatDuration(historyGapThresholdSeconds)} (${(historyGapThresholdSeconds / 60).toFixed(1)} minutes)` : 'the expected interval' }}. No values are interpolated.</p>
           <section v-if="trendDefinition?.category === 'minute_meters_and_counters'" class="counter-history-card" aria-labelledby="counter-history-heading">
             <div class="section-head"><div><h3 id="counter-history-heading">Counter events</h3><p class="muted">Decreases are recorded as discontinuities, not usage. A possible controller replacement is inferred from simultaneous counter decreases and cannot be confirmed from these registers alone.</p></div><span class="pill">{{ counterHistoryEvents.length.toLocaleString() }} events</span></div>
