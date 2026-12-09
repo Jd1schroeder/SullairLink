@@ -21,6 +21,7 @@ export type RegisterDefinition = {
   wire_address?: number | string
   width?: number
   function_code?: number
+  function_description?: string | null
   category?: string
   metric?: string
   unit?: string

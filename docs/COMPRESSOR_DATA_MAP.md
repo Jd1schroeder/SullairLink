@@ -6,6 +6,8 @@
 
 This map describes compressor data addresses known to SullairLink, current scheduled collection, and documented or exploratory points. The first deployment scope is one selected compressor asset; controller modules should be included only when confirmed to belong to that machine. Intended downstream use is telemetry delivery to an AI analysis endpoint. Application policy is read-only, including holding registers documented as read/write.
 
+Modbus function codes describe the request operation: 03 = Read holding registers, 04 = Read input registers, 06 = Write single register, and 16 = Preset multiple registers. The dashboard uses only the read functions; the write codes are documented protocol definitions, not available application actions.
+
 The implemented pilot's selection and cadence rationale are in [Telemetry tracking rules](TELEMETRY_TRACKING_RULES.md). The runtime list is declared once in `src/sullairlink/collection/collector.py`; this table documents the selected register addresses and does not define a second selection.
 
 ## Pilot asset

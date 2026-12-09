@@ -63,6 +63,7 @@ const defaultOperatorLabels: Record<string, string> = {
 }
 const operatorLabels = ref<Record<string, string>>({ ...defaultOperatorLabels })
 const displayNameInput = ref('')
+const displayNameEditing = ref(false)
 const displayNameSaving = ref(false)
 const displayNameMessage = ref('')
 let liveTimer: number | undefined
@@ -518,8 +519,25 @@ async function toggleLogging(enabled: boolean) { snapshot.value = await api<Snap
 async function openRegister(item: RegisterDefinition) {
   selected.value = item
   displayNameInput.value = registerDisplayName(item)
+  displayNameEditing.value = false
   displayNameMessage.value = ''
   await refreshRegisterPreview(item)
+}
+function beginDisplayNameEdit() {
+  if (!selected.value) return
+  displayNameInput.value = registerDisplayName(selected.value)
+  displayNameEditing.value = true
+  displayNameMessage.value = ''
+}
+function cancelDisplayNameEdit() {
+  if (selected.value) displayNameInput.value = registerDisplayName(selected.value)
+  displayNameEditing.value = false
+  displayNameMessage.value = ''
+}
+function modbusFunctionDisplay(register: RegisterDefinition) {
+  if (register.function_code == null) return 'Not validated'
+  const code = String(register.function_code).padStart(2, '0')
+  return `${code} — ${register.function_description || 'Description unavailable'}`
 }
 async function refreshRegisterPreview(item: RegisterDefinition) {
   livePreview.value = null
@@ -545,13 +563,23 @@ async function saveDisplayName() {
     displayNameMessage.value = submittedName
       ? 'Display name saved to this SullairLink installation.'
       : 'Display name override removed; showing the pilot label or catalog description.'
+    displayNameEditing.value = false
   } catch (error) {
     displayNameMessage.value = `Could not save display name: ${String(error)}`
   } finally {
     displayNameSaving.value = false
   }
 }
-function closeModal() { selected.value = null; livePreview.value = null }
+function closeModal() {
+  if (
+    displayNameEditing.value
+    && displayNameInput.value.trim() !== (selected.value ? registerDisplayName(selected.value) : '')
+    && !window.confirm('Discard unsaved display-name changes?')
+  ) return
+  selected.value = null
+  livePreview.value = null
+  displayNameEditing.value = false
+}
 
 function handleHashChange() {
   const requested = location.hash.slice(1)
@@ -897,51 +925,69 @@ onBeforeUnmount(() => {
   <div v-if="selected" class="modal-back" @click.self="closeModal">
     <div class="modal">
       <div class="modal-head">
-        <div>
-          <h2>{{ registerDisplayName(selected) }}</h2>
-          <div class="muted">{{ selected.key }}</div>
+        <div class="modal-title">
+          <input
+            v-if="displayNameEditing"
+            id="register-display-name"
+            v-model="displayNameInput"
+            class="modal-name-field"
+            type="text"
+            maxlength="120"
+            :disabled="displayNameSaving"
+            :placeholder="selected.description || selected.key"
+            aria-label="Display name"
+            @keydown.enter.prevent="saveDisplayName"
+            @keydown.esc.stop.prevent="cancelDisplayNameEdit"
+            autofocus
+          >
+          <h2 v-else>{{ registerDisplayName(selected) }}</h2>
+          <div v-if="displayNameEditing" class="display-name-hint">Blank restores the catalog or pilot name.</div>
+          <p v-if="displayNameMessage" class="display-name-status" role="status" aria-live="polite">{{ displayNameMessage }}</p>
         </div>
-        <button type="button" class="close" aria-label="Close register definition" @click="closeModal"><X :size="18" :stroke-width="2" aria-hidden="true" /></button>
-      </div>
-      <div class="card display-name-editor">
-        <label>Display name<input v-model="displayNameInput" type="text" maxlength="120" :disabled="displayNameSaving" :placeholder="selected.description || selected.key"></label>
-        <p class="muted">Used across the dashboard. The catalog description and register definition remain unchanged.</p>
-        <button type="button" @click="saveDisplayName" :disabled="displayNameSaving">{{ displayNameSaving ? 'Saving...' : 'Save display name' }}</button>
-        <p v-if="displayNameMessage" class="muted" role="status" aria-live="polite">{{ displayNameMessage }}</p>
-      </div>
-      <div class="kv modal-grid">
-        <div><small>Catalog description</small><strong>{{ selected.description || selected.key }}</strong></div>
-        <div v-for="item in [['Documented address',selected.documented_address ?? selected.address],['Wire address',selected.wire_address],['Width',selected.width],['Function',selected.function_code],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div>
-        <div v-if="selected.minimum != null || selected.default != null || selected.maximum != null">
-          <small>Documented raw limits</small>
-          <strong>Min {{ selected.minimum ?? '—' }} · Default {{ selected.default ?? '—' }} · Max {{ selected.maximum ?? '—' }}</strong>
+        <div class="modal-head-actions">
+          <template v-if="displayNameEditing">
+            <button type="button" @click="cancelDisplayNameEdit" :disabled="displayNameSaving">Cancel</button>
+            <button type="button" @click="saveDisplayName" :disabled="displayNameSaving">{{ displayNameSaving ? 'Saving...' : 'Save' }}</button>
+          </template>
+          <button v-else type="button" class="edit-display-name" @click="beginDisplayNameEdit">Edit</button>
+          <button type="button" class="close" aria-label="Close register definition" @click="closeModal"><X :size="18" :stroke-width="2" aria-hidden="true" /></button>
         </div>
       </div>
-      <!-- Compact enums open by default; longer state lists stay collapsed. -->
-      <details v-if="selected.value_labels?.length" class="register-value-labels" :open="['language', 'mode_set', 'pressure_units', 'temperature_units'].includes(selected.decoder || '')">
-        <summary>Value definitions ({{ selected.value_labels.length }})</summary>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Raw value</th><th>Meaning</th><th>Source / verification</th></tr></thead>
-            <tbody>
-              <tr v-for="valueLabel in selected.value_labels" :key="valueLabel.raw_value">
-                <td>{{ valueLabel.raw_value }}</td>
-                <td>{{ valueLabel.label }}</td>
-                <td>{{ valueLabel.source_document || 'Unspecified' }}<small v-if="valueLabel.source_page"> · {{ valueLabel.source_page }}</small><small v-if="valueLabel.model_scope"> · {{ valueLabel.model_scope }}</small><small> · {{ valueLabel.verified ? 'Verified' : 'Not independently verified' }}</small></td>
-              </tr>
-            </tbody>
-          </table>
+      <div class="modal-content">
+        <div class="kv modal-grid">
+          <div><small>Catalog description</small><strong>{{ selected.description || selected.key }}</strong></div>
+          <div v-for="item in [['Register key',selected.key],['Documented address',selected.documented_address ?? selected.address],['Wire address',selected.wire_address],['Number of 16-bit words',selected.width],['Modbus function',modbusFunctionDisplay(selected)],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div>
+          <div v-if="selected.minimum != null || selected.default != null || selected.maximum != null">
+            <small>Documented raw limits</small>
+            <strong>Min {{ selected.minimum ?? '—' }} · Default {{ selected.default ?? '—' }} · Max {{ selected.maximum ?? '—' }}</strong>
+          </div>
         </div>
-      </details>
-      <div class="live">
-        <div class="eyebrow">Live data preview</div>
-        <strong v-if="previewLoading">Reading...</strong>
-        <strong v-else>{{ livePreview?.value ?? '—' }} {{ livePreview?.unit || '' }}</strong>
-        <div class="muted">Raw: {{ JSON.stringify(livePreview?.raw) || '—' }}</div>
-        <div v-if="livePreview?.error" class="notice">{{ livePreview.error }}</div>
-        <button type="button" @click="refreshRegisterPreview(selected!)">Refresh live value</button>
+        <!-- Compact enums open by default; longer state lists stay collapsed. -->
+        <details v-if="selected.value_labels?.length" class="register-value-labels" :open="['language', 'mode_set', 'pressure_units', 'temperature_units'].includes(selected.decoder || '')">
+          <summary>Value definitions ({{ selected.value_labels.length }})</summary>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Raw value</th><th>Meaning</th><th>Source / verification</th></tr></thead>
+              <tbody>
+                <tr v-for="valueLabel in selected.value_labels" :key="valueLabel.raw_value">
+                  <td>{{ valueLabel.raw_value }}</td>
+                  <td>{{ valueLabel.label }}</td>
+                  <td>{{ valueLabel.source_document || 'Unspecified' }}<small v-if="valueLabel.source_page"> · {{ valueLabel.source_page }}</small><small v-if="valueLabel.model_scope"> · {{ valueLabel.model_scope }}</small><small> · {{ valueLabel.verified ? 'Verified' : 'Not independently verified' }}</small></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+        <div class="live">
+          <div class="eyebrow">Live data preview</div>
+          <strong v-if="previewLoading">Reading...</strong>
+          <strong v-else>{{ livePreview?.value ?? '—' }} {{ livePreview?.unit || '' }}</strong>
+          <div class="muted">Raw: {{ JSON.stringify(livePreview?.raw) || '—' }}</div>
+          <div v-if="livePreview?.error" class="notice">{{ livePreview.error }}</div>
+          <button type="button" @click="refreshRegisterPreview(selected!)">Refresh live value</button>
+        </div>
+        <p class="notice">{{ selected.notes || 'Verify provisional mappings against the HMI before relying on this value.' }}</p>
       </div>
-      <p class="notice">{{ selected.notes || 'Verify provisional mappings against the HMI before relying on this value.' }}</p>
     </div>
   </div>
 </template>

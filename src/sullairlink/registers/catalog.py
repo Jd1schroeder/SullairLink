@@ -25,6 +25,12 @@ SPECIFICATION_URL = (
 
 READ_INPUT_REGISTERS = 4
 READ_HOLDING_REGISTERS = 3
+MODBUS_FUNCTION_DESCRIPTIONS = {
+    3: "Read holding registers",
+    4: "Read input registers",
+    6: "Write single register",
+    16: "Preset multiple registers",
+}
 FAULT_CODE_MIN = 256
 FAULT_CODE_MAX = 4096
 
@@ -216,6 +222,11 @@ class RegisterDefinition:
             "wire_address_override": self.wire_address_override,
             "width": self.width,
             "function_code": self.function_code,
+            "function_description": (
+                MODBUS_FUNCTION_DESCRIPTIONS.get(self.function_code)
+                if self.function_code is not None
+                else None
+            ),
             "access": self.access,
             "description": self.description,
             "category": self.category,
@@ -1189,6 +1200,7 @@ __all__ = [
     "FAULT_CODE_MAX",
     "FAULT_CODE_MIN",
     "LANGUAGE_CODES",
+    "MODBUS_FUNCTION_DESCRIPTIONS",
     "MODE_SET_CODES",
     "MODE_CODES",
     "PRESSURE_UNIT_CODES",
