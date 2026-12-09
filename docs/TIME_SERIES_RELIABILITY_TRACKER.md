@@ -14,8 +14,8 @@ implementation before beginning work; code locations may move.
 | # | Finding | Priority | Status |
 |---|---|---|---|
 | 1 | Trend history is limited to 500 samples | High | Complete |
-| 2 | Trends bridge missing samples and outages | High | Open |
-| 3 | Rollup trends hide extrema and imply point timestamps | High | Open |
+| 2 | Trends bridge missing samples and outages | High | Complete |
+| 3 | Rollup trends hide extrema and imply point timestamps | High | Complete |
 | 4 | Structured fault/mode/state history is not retained long term | Medium-high | Open |
 | 5 | Disabling local recording suspends history cleanup | Medium | Open |
 | 6 | Retention cleanup is unbounded for large backlogs | Medium | Open |
