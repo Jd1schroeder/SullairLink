@@ -1,13 +1,17 @@
-"""Structured, read-only catalog of the Sullair STS Modbus registers.
+"""Structured, read-only catalog of Sullair controller register definitions.
 
-The catalog is based on Sullair specification 02250236-348.  It describes
-registers; it does not perform Modbus I/O and intentionally exposes no write
-operation.  ``function_code`` describes the documented read function where
-the specification makes that clear.  A value of ``None`` means the register
-layout is documented but the function code still needs protocol validation.
+The STS entries are reconciled against Sullair specification 02250236-348.
+Separate WS Controller entries and scan-derived VSD entries are explicitly
+marked by category and status; they are not evidence of STS support. The
+catalog describes registers; it does not perform Modbus I/O and intentionally
+exposes no write operation. ``function_code`` describes the documented read
+function where the specification makes that clear. A value of ``None`` means
+the register layout is documented but the function code still needs protocol
+validation.
 
-Documented register numbers are one-based.  ``wire_address`` is the zero-
-based address sent in a Modbus request.
+Documented register numbers are one-based. ``wire_address`` is normally the
+zero-based address sent in a Modbus request; explicit per-entry overrides
+preserve field-checked device offsets and are called out in the entry notes.
 """
 
 from __future__ import annotations

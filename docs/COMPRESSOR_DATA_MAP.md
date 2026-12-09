@@ -1,6 +1,6 @@
 # Compressor Modbus data map (first pass)
 
-> **Draft:** Snapshot of the current code catalog, not yet reconciled register-by-register against all supplied manuals or controller evidence. Existing `confirmed_hmi` and `provisional_scan` labels are project claims, not independent verification. Do not poll entries whose function code is marked `validate`.
+> **Scope note:** The STS entries have now been audited against Sullair specification 02250236-348; see [Registry Explorer STS audit](REGISTER_EXPLORER_STS_AUDIT.md). This remains a snapshot of the code catalog, not a canonical runtime source. WS Controller entries and scan-derived VSD entries are outside that manual audit. Existing `confirmed_hmi` and `provisional_scan` labels are project evidence, not vendor documentation or independent verification. Do not poll entries whose function code is marked `validate`.
 
 ## Purpose and address conventions
 
