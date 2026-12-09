@@ -16,6 +16,26 @@ from sullairlink.web.dashboard import (
 
 
 class DashboardUiTests(unittest.TestCase):
+    def test_discrete_history_payload_truncates_to_latest_events(self):
+        collector = type("Collector", (), {"compressor_id": 7})()
+        events = [
+            {"id": 1, "captured_at_utc": "2026-12-01T00:00:00Z"},
+            {"id": 2, "captured_at_utc": "2026-12-01T00:01:00Z"},
+        ]
+        with patch.object(dashboard, "COLLECTOR", collector), \
+                patch.object(dashboard.DATABASE, "discrete_history_events", return_value=events) as query:
+            payload = dashboard.discrete_history_payload(
+                "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z", limit=1,
+            )
+        self.assertTrue(payload["truncated"])
+        self.assertEqual(payload["events"], [events[1]])
+        query.assert_called_once_with(
+            compressor_id=7,
+            start_utc="2026-12-01T00:00:00Z",
+            end_utc="2026-12-02T00:00:00Z",
+            limit=1,
+        )
+
     def test_history_payload_exposes_rollup_extrema_and_interval_semantics(self):
         observation = {
             "captured_at_utc": "2026-12-01T00:30:00.000Z",
@@ -101,6 +121,7 @@ class DashboardUiTests(unittest.TestCase):
         self.assertIn('HTTP method', built_js)
         self.assertIn('Minimum to maximum range', built_js)
         self.assertIn('Interval average', built_js)
+        self.assertIn('State, mode, and fault transitions', built_js)
         self.assertNotIn('/api/extended', built_js)
         self.assertNotIn('/api/vfd-scan', built_js)
 
@@ -141,6 +162,31 @@ class DashboardUiTests(unittest.TestCase):
                 history_payload.assert_called_once_with(
                     'package_discharge_pressure', start, end,
                 )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_discrete_history_api_forwards_time_range(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        start = '2026-12-01T00:00:00.000Z'
+        end = '2026-12-08T00:00:00.000Z'
+        try:
+            with patch.object(dashboard, 'discrete_history_payload', return_value={
+                'range': {'start_utc': start, 'end_utc': end},
+                'events': [],
+                'event_count': 0,
+            }) as discrete_history:
+                with urlopen(
+                    f'http://127.0.0.1:{server.server_port}/api/discrete-history'
+                    f'?start={start}&end={end}',
+                    timeout=2,
+                ) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertIn(start, response.read().decode('utf-8'))
+                discrete_history.assert_called_once_with(start, end)
         finally:
             server.shutdown()
             server.server_close()

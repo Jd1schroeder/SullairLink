@@ -650,6 +650,8 @@ pre {
 .trend-toolbar { align-items: end; }
 .trend-toolbar .pill { margin-bottom: 1px; }
 .trend-card .section-head { align-items: center; }
+.discrete-history-card { margin-top: 16px; }
+.discrete-retention-note { margin: 12px 0 0; font-size: 12px; }
 .trend-section-head > div:first-child { min-width: 0; }
 .trend-section-head .muted { margin: 5px 0 0; overflow-wrap: anywhere; }
 .trend-summary { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }

@@ -16,7 +16,7 @@ implementation before beginning work; code locations may move.
 | 1 | Trend history is limited to 500 samples | High | Complete |
 | 2 | Trends bridge missing samples and outages | High | Complete |
 | 3 | Rollup trends hide extrema and imply point timestamps | High | Complete |
-| 4 | Structured fault/mode/state history is not retained long term | Medium-high | Open |
+| 4 | Structured fault/mode/state history is not retained long term | Medium-high | Complete |
 | 5 | Disabling local recording suspends history cleanup | Medium | Open |
 | 6 | Retention cleanup is unbounded for large backlogs | Medium | Open |
 | 7 | Counter resets and rollovers are not identified | Medium | Open |
@@ -132,7 +132,7 @@ typecheck and production build passed.
 ### 4. Structured fault, mode, and state history is not retained long term
 
 **Priority:** Medium-high  
-**Status:** Open  
+**Status:** Complete
 **Evidence:** `src/sullairlink/registers/catalog.py` decodes mode, state, and
 fault values into structured objects. `src/sullairlink/collection/collector.py`
 stores those values as `decoded_json`; `src/sullairlink/storage/database.py`
@@ -147,19 +147,32 @@ longer-term diagnostics after the raw rows are purged.
 
 **Acceptance criteria:**
 
-- [ ] A documented retention policy is defined for discrete state, mode, and
+- [x] A documented retention policy is defined for discrete state, mode, and
       fault observations/events, separately from numeric trend rollups.
-- [ ] State transitions and fault events are stored in a form that preserves
+- [x] State transitions and fault events are stored in a form that preserves
       event time, prior/new value (where available), point identity, quality,
       and catalog/decoder provenance.
-- [ ] Discrete codes are not averaged or otherwise treated as continuous
+- [x] Discrete codes are not averaged or otherwise treated as continuous
       numeric signals.
-- [ ] Purge behavior follows the documented policy and does not remove events
+- [x] Purge behavior follows the documented policy and does not remove events
       before their configured expiration.
-- [ ] Tests cover transition capture, persistence across restart, retention
+- [x] Tests cover transition capture, persistence across restart, retention
       cutoffs, and repeated cleanup.
 
-**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+**Completion evidence:** Schema version 6 adds `discrete_state_events` for
+initial observations and decoded-value, decoder, or quality transitions from
+fault, mode, and both state decoders. Events preserve time, prior/new decoded
+value, raw words, status/error, register identity, decoder, and catalog
+version. Startup backfills retained raw discrete rows exactly once using an
+observation-id uniqueness key, so upgrade preserves transitions still within
+raw retention. The database query exposes these events; `/api/discrete-history`
+and the trend view show the selected range, with an explicit 5,000-event bound.
+Events expire at the configured total history cutoff, separately from raw
+numeric cleanup, and never enter numeric rollups. `tests/test_database.py`
+covers all four decoders, duplicate suppression, value and quality transitions,
+restart persistence, exact retention cutoff, and repeated cleanup.
+`tests/test_dashboard_ui.py` covers API range forwarding and truncation.
+Full Python suite and frontend typecheck/build results are recorded at commit.
 
 ### 5. Disabling local recording suspends history cleanup
 

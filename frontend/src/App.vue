@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleAlert, TriangleAlert, X } from '@lucide/vue'
-import { api, type Catalog, type DeliveryStatus, type HistoryPayload, type Observation, type RegisterDefinition, type Snapshot } from './api'
+import { api, type Catalog, type DeliveryStatus, type DiscreteHistoryEvent, type DiscreteHistoryPayload, type HistoryPayload, type Observation, type RegisterDefinition, type Snapshot } from './api'
 import logoUrl from './assets/sullairlink_logo.png'
 import OperatorTerminology from './components/OperatorTerminology.vue'
 import DeliverySettings from './components/DeliverySettings.vue'
@@ -36,6 +36,9 @@ const historyResolutionSeconds = ref<number | null>(null)
 const historyRepresentedSamples = ref(0)
 const historyDownsampled = ref(false)
 const historyGapThresholdSeconds = ref<number | null>(null)
+const discreteHistory = ref<DiscreteHistoryEvent[]>([])
+const discreteHistoryError = ref('')
+const discreteHistoryTruncated = ref(false)
 const selected = ref<RegisterDefinition | null>(null)
 const livePreview = ref<Record<string, any> | null>(null)
 const loading = ref(false)
@@ -400,25 +403,53 @@ async function saveOperatorLabels() {
 }
 async function loadHistory() {
   const requestId = ++historyRequestId
-  if (!trendKey.value) { history.value = []; historyError.value = ''; historyLoading.value = false; historyRange.value = null; return }
   historyLoading.value = true
   historyError.value = ''
+  discreteHistoryError.value = ''
   const requestedRange = selectedHistoryRange()
   try {
-    const query = new URLSearchParams({ key: trendKey.value, start: requestedRange.start_utc, end: requestedRange.end_utc })
-    const result = await api<HistoryPayload>(`/api/history?${query.toString()}`)
+    const query = new URLSearchParams({ start: requestedRange.start_utc, end: requestedRange.end_utc })
+    const historyRequest = trendKey.value
+      ? api<HistoryPayload>(`/api/history?${new URLSearchParams({ key: trendKey.value, start: requestedRange.start_utc, end: requestedRange.end_utc })}`)
+      : Promise.resolve(null)
+    const [historyResult, discreteResult] = await Promise.allSettled([
+      historyRequest,
+      api<DiscreteHistoryPayload>(`/api/discrete-history?${query.toString()}`),
+    ])
     if (requestId !== historyRequestId) return
-    history.value = result.observations || []
-    historyError.value = result.error || ''
-    historyRange.value = result.range || requestedRange
-    historyResolutionSeconds.value = result.resolution_seconds ?? null
-    historyRepresentedSamples.value = result.represented_sample_count || 0
-    historyDownsampled.value = Boolean(result.downsampled)
-    historyGapThresholdSeconds.value = result.gap_threshold_seconds ?? null
+    if (historyResult.status === 'fulfilled' && historyResult.value) {
+      const result = historyResult.value
+      history.value = result.observations || []
+      historyError.value = result.error || ''
+      historyRange.value = result.range || requestedRange
+      historyResolutionSeconds.value = result.resolution_seconds ?? null
+      historyRepresentedSamples.value = result.represented_sample_count || 0
+      historyDownsampled.value = Boolean(result.downsampled)
+      historyGapThresholdSeconds.value = result.gap_threshold_seconds ?? null
+    } else if (historyResult.status === 'rejected') {
+      history.value = []
+      historyError.value = String(historyResult.reason)
+    } else {
+      history.value = []
+      historyError.value = ''
+    }
+    if (discreteResult.status === 'fulfilled') {
+      discreteHistory.value = discreteResult.value.events || []
+      discreteHistoryTruncated.value = Boolean(discreteResult.value.truncated)
+      discreteHistoryError.value = discreteResult.value.error || ''
+    } else {
+      discreteHistory.value = []
+      discreteHistoryTruncated.value = false
+      discreteHistoryError.value = String(discreteResult.reason)
+    }
+    historyRange.value = requestedRange
   } catch (error) {
     if (requestId !== historyRequestId) return
     history.value = []
     historyError.value = String(error)
+    discreteHistory.value = []
+    discreteHistoryError.value = String(error)
+    discreteHistoryTruncated.value = false
     historyRange.value = requestedRange
     historyResolutionSeconds.value = null
     historyRepresentedSamples.value = 0
@@ -427,6 +458,14 @@ async function loadHistory() {
   } finally {
     if (requestId === historyRequestId) historyLoading.value = false
   }
+}
+function formatDiscreteValue(value: Record<string, unknown> | null, status: string | null) {
+  if (!value) return status && status !== 'ok' ? `Unavailable (${status})` : '—'
+  const label = typeof value.label === 'string' ? value.label : ''
+  const raw = value.raw
+  if (label && raw !== undefined) return `${label} (code ${String(raw)})`
+  if (label) return label
+  return JSON.stringify(value)
 }
 async function toggleLogging(enabled: boolean) { snapshot.value = await api<Snapshot>('/api/logging', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }) }
 async function openRegister(item: RegisterDefinition) { selected.value = item; livePreview.value = null; previewLoading.value = true; try { livePreview.value = await api<Record<string, any>>(`/api/register-preview?key=${encodeURIComponent(item.key)}`) } finally { previewLoading.value = false } }
@@ -553,6 +592,31 @@ onBeforeUnmount(() => {
           <p class="muted trend-gap-note">Shading shows the contributing minimum to maximum; interval averages are placed at the midpoint of their represented time span. Line breaks mark offline polls or gaps longer than {{ historyGapThresholdSeconds ? `${formatDuration(historyGapThresholdSeconds)} (${(historyGapThresholdSeconds / 60).toFixed(1)} minutes)` : 'the expected interval' }}. No values are interpolated.</p>
         </div>
         <div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div>
+        <section class="card discrete-history-card" aria-labelledby="discrete-history-heading">
+          <div class="section-head">
+            <div><h2 id="discrete-history-heading">State, mode, and fault transitions</h2><p class="muted">Recorded changes and quality transitions in the selected time range. Discrete values are not averaged.</p></div>
+            <span class="pill">{{ discreteHistory.length.toLocaleString() }} events</span>
+          </div>
+          <div v-if="discreteHistoryError" class="notice" role="alert">{{ discreteHistoryError }}</div>
+          <div v-else-if="discreteHistory.length" class="table-wrap">
+            <table>
+              <thead><tr><th>Time</th><th>Point</th><th>Previous → new value</th><th>Quality</th><th>Event</th><th>Decoder / catalog</th></tr></thead>
+              <tbody>
+                <tr v-for="event in discreteHistory" :key="event.id">
+                  <td>{{ formatTimestamp(event.captured_at_utc) }}</td>
+                  <td><strong>{{ event.description || event.register_key }}</strong><br /><small>{{ event.register_key }}</small></td>
+                  <td>{{ formatDiscreteValue(event.previous_value, event.previous_status) }} → {{ formatDiscreteValue(event.new_value, event.status) }}</td>
+                  <td>{{ event.previous_status || '—' }} → {{ event.status }}<span v-if="event.error_code"> ({{ event.error_code }})</span></td>
+                  <td>{{ event.event_type.replace('_', ' ') }}</td>
+                  <td>{{ event.decoder }}<br /><small>{{ event.catalog_version }}</small></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else class="muted">No state, mode, or fault transitions were recorded in this time range.</p>
+          <p v-if="discreteHistoryTruncated" class="muted" role="status">Showing the latest 5,000 events in this range. Narrow the selected time range to see earlier transitions.</p>
+          <p class="muted discrete-retention-note">Transition history follows the configured total history retention period. Each entry keeps event time, prior/new decoded value, quality, raw words, decoder, and catalog version.</p>
+        </section>
       </section>
       <section v-else-if="view === 'settings'">
         <nav class="settings-tabs" aria-label="Settings sections">

@@ -28,7 +28,7 @@ from sullairlink.registers.catalog import (
 
 
 DEFAULT_DATABASE_PATH = Path("data") / "sullairlink.sqlite3"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def utc_now() -> str:
@@ -310,6 +310,34 @@ CREATE TABLE IF NOT EXISTS metric_rollups (
 
 CREATE INDEX IF NOT EXISTS idx_rollups_compressor_time
     ON metric_rollups(compressor_id, bucket_start_utc);
+
+CREATE TABLE IF NOT EXISTS discrete_state_events (
+    id INTEGER PRIMARY KEY,
+    source_observation_id INTEGER UNIQUE,
+    compressor_id INTEGER NOT NULL,
+    poll_run_id INTEGER NOT NULL,
+    register_definition_id INTEGER NOT NULL,
+    catalog_version_id INTEGER NOT NULL,
+    decoder TEXT NOT NULL,
+    captured_at_utc TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK (event_type IN ('initial', 'value_change', 'quality_change')),
+    previous_value_json TEXT,
+    new_value_json TEXT,
+    previous_status TEXT,
+    previous_error_code TEXT,
+    status TEXT NOT NULL,
+    error_code TEXT,
+    error_text TEXT,
+    raw_words_json TEXT NOT NULL,
+    FOREIGN KEY (compressor_id) REFERENCES compressors(id),
+    FOREIGN KEY (register_definition_id) REFERENCES register_definitions(id),
+    FOREIGN KEY (catalog_version_id) REFERENCES catalog_versions(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_discrete_events_compressor_time
+    ON discrete_state_events(compressor_id, captured_at_utc, id);
+CREATE INDEX IF NOT EXISTS idx_discrete_events_register_time
+    ON discrete_state_events(compressor_id, register_definition_id, captured_at_utc, id);
 """
 
 
@@ -319,6 +347,7 @@ class SullairDatabase:
     def __init__(self, path: str | Path = DEFAULT_DATABASE_PATH):
         self.path = Path(path)
         self._definition_id_cache: dict[str, dict[str, int]] = {}
+        self._definition_decoder_cache: dict[str, dict[str, str | None]] = {}
 
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection, None, None]:
@@ -356,7 +385,97 @@ class SullairDatabase:
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 ("schema_version", str(SCHEMA_VERSION)),
             )
+            self._backfill_discrete_history(connection)
             connection.commit()
+
+    def _backfill_discrete_history(self, connection: sqlite3.Connection) -> None:
+        """Convert retained raw discrete readings into durable transitions once."""
+
+        marker = connection.execute(
+            "SELECT value FROM schema_metadata WHERE key='discrete_history_backfill_v1'"
+        ).fetchone()
+        if marker is not None:
+            return
+
+        query = connection.execute(
+            """
+            SELECT o.id AS source_observation_id, o.compressor_id, o.poll_run_id,
+                   o.register_definition_id, p.catalog_version_id, d.register_key,
+                   d.decoder, o.captured_at_utc, o.decoded_json, o.raw_words_json,
+                   o.status, o.error_code, o.error_text
+            FROM register_observations o
+            JOIN poll_runs p ON p.id=o.poll_run_id
+            JOIN register_definitions d ON d.id=o.register_definition_id
+            WHERE d.decoder IN ('mode_code', 'state_code', 'sts_state_code', 'fault_code')
+            ORDER BY o.captured_at_utc, o.id
+            """
+        )
+        previous_by_register: dict[tuple[int, str], dict[str, Any]] = {}
+        while rows := query.fetchmany(5_000):
+            for row in rows:
+                key = (int(row["compressor_id"]), str(row["register_key"]))
+                decoded = json.loads(row["decoded_json"]) if row["decoded_json"] else None
+                value_json = (
+                    json.dumps(decoded, sort_keys=True, separators=(",", ":"))
+                    if decoded is not None else None
+                )
+                previous = previous_by_register.get(key)
+                unchanged = previous is not None and (
+                    previous["new_value_json"] == value_json
+                    and previous["status"] == row["status"]
+                    and previous["error_code"] == row["error_code"]
+                    and previous["decoder"] == row["decoder"]
+                )
+                if not unchanged:
+                    event_type = "initial" if previous is None else (
+                        "quality_change"
+                        if value_json is None and (
+                            previous["status"] != row["status"]
+                            or previous["error_code"] != row["error_code"]
+                        )
+                        else "value_change"
+                        if previous["new_value_json"] != value_json
+                        or previous["decoder"] != row["decoder"]
+                        else "quality_change"
+                    )
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO discrete_state_events (
+                            source_observation_id, compressor_id, poll_run_id,
+                            register_definition_id, catalog_version_id, decoder,
+                            captured_at_utc, event_type, previous_value_json,
+                            new_value_json, previous_status, previous_error_code,
+                            status, error_code, error_text, raw_words_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            int(row["source_observation_id"]),
+                            int(row["compressor_id"]),
+                            int(row["poll_run_id"]),
+                            int(row["register_definition_id"]),
+                            int(row["catalog_version_id"]),
+                            str(row["decoder"]),
+                            str(row["captured_at_utc"]),
+                            event_type,
+                            previous["new_value_json"] if previous else None,
+                            value_json,
+                            previous["status"] if previous else None,
+                            previous["error_code"] if previous else None,
+                            str(row["status"]),
+                            row["error_code"],
+                            row["error_text"],
+                            str(row["raw_words_json"] or "[]"),
+                        ),
+                    )
+                previous_by_register[key] = {
+                    "new_value_json": value_json,
+                    "status": str(row["status"]),
+                    "error_code": row["error_code"],
+                    "decoder": str(row["decoder"]),
+                }
+        connection.execute(
+            "INSERT INTO schema_metadata(key, value) VALUES ('discrete_history_backfill_v1', 'complete')"
+        )
 
     def ensure_compressor(
         self,
@@ -622,6 +741,7 @@ class SullairDatabase:
                 )
             connection.commit()
         self._definition_id_cache.pop(version_key, None)
+        self._definition_decoder_cache.pop(version_key, None)
         return version_key
 
     def record_poll(
@@ -653,10 +773,11 @@ class SullairDatabase:
             catalog_id = int(catalog_row["id"])
 
             definition_ids = self._definition_id_cache.get(catalog_version)
-            if definition_ids is None:
+            definition_decoders = self._definition_decoder_cache.get(catalog_version)
+            if definition_ids is None or definition_decoders is None:
                 rows = connection.execute(
                     """
-                    SELECT register_key, id FROM register_definitions
+                    SELECT register_key, id, decoder FROM register_definitions
                     WHERE catalog_version_id=?
                     """,
                     (catalog_id,),
@@ -665,7 +786,14 @@ class SullairDatabase:
                     str(row["register_key"]): int(row["id"])
                     for row in rows
                 }
+                definition_decoders = {
+                    str(row["register_key"]): (
+                        str(row["decoder"]) if row["decoder"] is not None else None
+                    )
+                    for row in rows
+                }
                 self._definition_id_cache[catalog_version] = definition_ids
+                self._definition_decoder_cache[catalog_version] = definition_decoders
             for observation in observations:
                 if observation.register_key not in definition_ids:
                     raise KeyError(
@@ -700,7 +828,9 @@ class SullairDatabase:
 
             for observation in observations:
                 raw_words = list(observation.raw_words)
-                connection.execute(
+                register_definition_id = definition_ids[observation.register_key]
+                captured_at = _timestamp(observation.captured_at_utc or finished)
+                observation_cursor = connection.execute(
                     """
                     INSERT INTO register_observations (
                         poll_run_id, compressor_id, register_definition_id,
@@ -713,8 +843,8 @@ class SullairDatabase:
                     (
                         poll_run_id,
                         compressor_id,
-                        definition_ids[observation.register_key],
-                        _timestamp(observation.captured_at_utc or finished),
+                        register_definition_id,
+                        captured_at,
                         observation.source or source,
                         raw_words[0] if len(raw_words) > 0 else None,
                         raw_words[1] if len(raw_words) > 1 else None,
@@ -729,6 +859,73 @@ class SullairDatabase:
                         observation.error_code,
                         observation.error_text,
                         observation.response_ms,
+                    ),
+                )
+                decoder = (definition_decoders or {}).get(observation.register_key)
+                if decoder not in {"mode_code", "state_code", "sts_state_code", "fault_code"}:
+                    continue
+
+                new_value = (
+                    json.dumps(observation.decoded_json, sort_keys=True, separators=(",", ":"))
+                    if observation.decoded_json is not None else None
+                )
+                previous = connection.execute(
+                    """
+                    SELECT e.new_value_json, e.status, e.error_code, e.decoder
+                    FROM discrete_state_events e
+                    JOIN register_definitions d ON d.id=e.register_definition_id
+                    WHERE e.compressor_id=? AND d.register_key=?
+                    ORDER BY e.id DESC
+                    LIMIT 1
+                    """,
+                    (compressor_id, observation.register_key),
+                ).fetchone()
+                if previous is not None and (
+                    previous["new_value_json"] == new_value
+                    and previous["status"] == observation.status
+                    and previous["error_code"] == observation.error_code
+                    and previous["decoder"] == decoder
+                ):
+                    continue
+
+                if previous is None:
+                    event_type = "initial"
+                elif new_value is None and (
+                    previous["status"] != observation.status
+                    or previous["error_code"] != observation.error_code
+                ):
+                    event_type = "quality_change"
+                elif previous["new_value_json"] != new_value or previous["decoder"] != decoder:
+                    event_type = "value_change"
+                else:
+                    event_type = "quality_change"
+                connection.execute(
+                    """
+                    INSERT INTO discrete_state_events (
+                        source_observation_id, compressor_id, poll_run_id, register_definition_id,
+                        catalog_version_id, decoder, captured_at_utc, event_type,
+                        previous_value_json, new_value_json, previous_status,
+                        previous_error_code, status, error_code, error_text,
+                        raw_words_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(observation_cursor.lastrowid),
+                        compressor_id,
+                        poll_run_id,
+                        register_definition_id,
+                        catalog_id,
+                        decoder,
+                        captured_at,
+                        event_type,
+                        previous["new_value_json"] if previous is not None else None,
+                        new_value,
+                        previous["status"] if previous is not None else None,
+                        previous["error_code"] if previous is not None else None,
+                        observation.status,
+                        observation.error_code,
+                        observation.error_text,
+                        json.dumps(raw_words),
                     ),
                 )
             connection.commit()
@@ -750,6 +947,7 @@ class SullairDatabase:
             "delivery_settings",
             "alarm_events",
             "metric_rollups",
+            "discrete_state_events",
         )
         with self._connect() as connection:
             query = " UNION ALL ".join(
@@ -1294,6 +1492,56 @@ class SullairDatabase:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def discrete_history_events(
+        self,
+        *,
+        compressor_id: int,
+        start_utc: str,
+        end_utc: str,
+        register_key: str | None = None,
+        limit: int = 5_000,
+    ) -> list[dict[str, Any]]:
+        """Return retained state/mode/fault transitions with one overflow row."""
+
+        start = _parse_utc_timestamp(start_utc, field_name="start_utc")
+        end = _parse_utc_timestamp(end_utc, field_name="end_utc")
+        if end <= start:
+            raise ValueError("end_utc must be later than start_utc")
+        start_iso = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        end_iso = end.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        limit = max(1, min(int(limit), 5_000))
+        query = """
+            SELECT e.id, e.captured_at_utc, e.event_type, e.decoder,
+                   e.previous_value_json, e.new_value_json,
+                   e.previous_status, e.previous_error_code,
+                   e.status, e.error_code, e.error_text, e.raw_words_json,
+                   d.register_key, d.tag, d.description, c.version_key AS catalog_version
+            FROM discrete_state_events e
+            JOIN register_definitions d ON d.id=e.register_definition_id
+            JOIN catalog_versions c ON c.id=e.catalog_version_id
+            WHERE e.compressor_id=?
+              AND e.captured_at_utc >= ? AND e.captured_at_utc < ?
+        """
+        params: list[Any] = [compressor_id, start_iso, end_iso]
+        if register_key:
+            query += " AND d.register_key=?"
+            params.append(register_key)
+        query += " ORDER BY e.captured_at_utc DESC, e.id DESC LIMIT ?"
+        params.append(limit + 1)
+        with self._connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+        events = [dict(row) for row in rows]
+        for event in events:
+            for column in ("previous_value_json", "new_value_json", "raw_words_json"):
+                value_column = column.removesuffix("_json")
+                event[value_column] = (
+                    json.loads(event[column]) if event[column] is not None else None
+                )
+            del event["previous_value_json"]
+            del event["new_value_json"]
+            del event["raw_words_json"]
+        return list(reversed(events))
+
     def history_counts(self, *, compressor_id: int) -> dict[str, int]:
         """Return numeric observation counts by register for trend selection."""
 
@@ -1377,6 +1625,10 @@ class SullairDatabase:
                 "DELETE FROM metric_rollups WHERE compressor_id=? AND bucket_start_utc < ?",
                 (compressor_id, before_utc),
             )
+            discrete_cursor = connection.execute(
+                "DELETE FROM discrete_state_events WHERE compressor_id=? AND captured_at_utc < ?",
+                (compressor_id, before_utc),
+            )
             poll_cursor = connection.execute(
                 """
                 DELETE FROM poll_runs
@@ -1391,7 +1643,9 @@ class SullairDatabase:
             connection.commit()
             return sum(
                 max(0, int(cursor.rowcount))
-                for cursor in (observation_cursor, rollup_cursor, poll_cursor)
+                for cursor in (
+                    observation_cursor, rollup_cursor, discrete_cursor, poll_cursor
+                )
             )
 
     def purge_all_history(self, *, compressor_id: int) -> int:
@@ -1405,6 +1659,10 @@ class SullairDatabase:
                 ),
                 connection.execute(
                     "DELETE FROM metric_rollups WHERE compressor_id=?",
+                    (compressor_id,),
+                ),
+                connection.execute(
+                    "DELETE FROM discrete_state_events WHERE compressor_id=?",
                     (compressor_id,),
                 ),
                 connection.execute(

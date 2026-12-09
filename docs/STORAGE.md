@@ -49,6 +49,21 @@ data. Offline poll cause is available only while its poll record remains in
 the configured local history retention window; gaps still break based on
 timestamps after detailed poll records age out.
 
+When local database logging is enabled, structured mode, state, and fault
+decoders are recorded separately in `discrete_state_events`. The first
+observed value and each later decoded-value,
+decoder, or quality change records event time, prior and new value, raw words,
+status/error, register definition, decoder, and catalog version. Repeated
+unchanged polls do not create duplicate events. These values are never
+averaged or included in numeric rollups. Transition events follow the
+configured total history retention period (365 days by default), independently
+of the shorter raw numeric retention period. The trend view lists the event
+history over the selected time range, up to 5,000 latest events, and reports
+when a narrower range is needed to see older events. Transitions that start
+and end between recorded polls cannot be reconstructed. On upgrade, retained
+raw discrete observations are backfilled into the transition log once before
+normal collection continues.
+
 The live dashboard includes a `Database logging` toggle. Turning it off keeps
 Modbus polling and configured remote export active but skips local poll-run
 and register-observation inserts. The setting is runtime-only and defaults to

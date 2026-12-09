@@ -303,6 +303,40 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
     }
 
 
+def discrete_history_payload(start_utc=None, end_utc=None, *, limit=5000):
+    """Return retained state, mode, and fault transitions for a UTC range."""
+
+    limit = max(1, min(int(limit), 5_000))
+
+    if start_utc is None and end_utc is None:
+        end = datetime.now(timezone.utc)
+        start_utc = (end - timedelta(
+            days=int(COLLECTOR.collection_settings()['history_retention_days'])
+        )).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        end_utc = end.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    if start_utc is None or end_utc is None:
+        raise ValueError('Both start and end are required for discrete history')
+    if COLLECTOR.compressor_id is None:
+        return {'events': [], 'error': 'Collector has not initialized a compressor record'}
+
+    events = DATABASE.discrete_history_events(
+        compressor_id=COLLECTOR.compressor_id,
+        start_utc=start_utc,
+        end_utc=end_utc,
+        limit=limit,
+    )
+    truncated = len(events) > limit
+    if truncated:
+        events = events[-limit:]
+    return {
+        'events': events,
+        'range': {'start_utc': start_utc, 'end_utc': end_utc},
+        'event_count': len(events),
+        'truncated': truncated,
+        'limit': limit,
+    }
+
+
 def history_available_payload():
     """Return only registers that have numeric samples available for charts."""
 
@@ -566,6 +600,18 @@ class Handler(BaseHTTPRequestHandler):
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/history-available':
                 payload = json.dumps(history_available_payload()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/discrete-history':
+                query = parse_qs(parsed.query)
+                try:
+                    result = discrete_history_payload(
+                        query.get('start', [None])[0],
+                        query.get('end', [None])[0],
+                    )
+                except ValueError as error:
+                    self.send_error(400, str(error))
+                    return
+                payload = json.dumps(result).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/diagnostics':
                 payload = json.dumps(diagnostics_payload()).encode('utf-8')

@@ -61,6 +61,7 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(counts["poll_runs"], 1)
             self.assertEqual(counts["register_observations"], 2)
             self.assertEqual(counts["telemetry_outbox"], 0)
+            self.assertEqual(counts["discrete_state_events"], 0)
 
             latest = database.latest_observations(
                 compressor_id=compressor_id,
@@ -295,6 +296,142 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(database.history_counts(compressor_id=compressor_id)[
                 "package_discharge_pressure"
             ], 2)
+
+    def test_discrete_state_transitions_persist_and_expire_at_total_retention(self):
+        with self.database_fixture() as directory:
+            database_path = Path(directory) / "sullairlink.sqlite3"
+            database = SullairDatabase(database_path)
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+
+            def record_state(captured_at, raw, label, *, status="ok", error_code=None):
+                decoded = {"raw": raw, "label": label} if status == "ok" else None
+                database.record_poll(
+                    compressor_id=compressor_id,
+                    catalog_version=version,
+                    poll_group="fast",
+                    source="test",
+                    connection_state="connected",
+                    observations=(RegisterObservation(
+                        register_key="state",
+                        raw_words=(raw,) if raw is not None else (),
+                        decoded_json=decoded,
+                        decoded_text=label if status == "ok" else None,
+                        status=status,
+                        error_code=error_code,
+                        error_text="bad response" if status != "ok" else None,
+                        captured_at_utc=captured_at,
+                    ),),
+                    started_at_utc=captured_at,
+                    finished_at_utc=captured_at,
+                )
+
+            record_state("2020-01-01T00:00:00Z", 5, "Standby")
+            record_state("2020-01-01T00:00:30Z", 5, "Standby")
+            record_state("2020-01-01T00:01:00Z", 6, "Starting")
+            record_state(
+                "2020-01-01T00:02:00Z", None, "",
+                status="error", error_code="timeout",
+            )
+
+            events = database.discrete_history_events(
+                compressor_id=compressor_id,
+                start_utc="2020-01-01T00:00:00Z",
+                end_utc="2020-01-02T00:00:00Z",
+            )
+            self.assertEqual([event["event_type"] for event in events], [
+                "initial", "value_change", "quality_change",
+            ])
+            self.assertEqual(events[1]["previous_value"]["raw"], 5)
+            self.assertEqual(events[1]["new_value"]["raw"], 6)
+            self.assertEqual(events[1]["register_key"], "state")
+            self.assertEqual(events[1]["decoder"], "sts_state_code")
+            self.assertEqual(events[1]["catalog_version"], version)
+            self.assertEqual(events[2]["previous_status"], "ok")
+            self.assertEqual(events[2]["status"], "error")
+
+            reopened = SullairDatabase(database_path)
+            reopened.initialize()
+            persisted = reopened.discrete_history_events(
+                compressor_id=compressor_id,
+                start_utc="2020-01-01T00:00:00Z",
+                end_utc="2020-01-02T00:00:00Z",
+            )
+            self.assertEqual(len(persisted), 3)
+            self.assertEqual(persisted[-1]["error_code"], "timeout")
+
+            with reopened._connect() as connection:
+                connection.execute("DELETE FROM discrete_state_events")
+                connection.execute(
+                    "DELETE FROM schema_metadata WHERE key='discrete_history_backfill_v1'"
+                )
+                connection.commit()
+            migrated = SullairDatabase(database_path)
+            migrated.initialize()
+            backfilled = migrated.discrete_history_events(
+                compressor_id=compressor_id,
+                start_utc="2020-01-01T00:00:00Z",
+                end_utc="2020-01-02T00:00:00Z",
+            )
+            self.assertEqual(len(backfilled), 3)
+            self.assertEqual([event["event_type"] for event in backfilled], [
+                "initial", "value_change", "quality_change",
+            ])
+
+            migrated.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2020-01-01T00:00:30Z",
+                raw_before_utc="2020-01-01T00:00:30Z",
+            )
+            remaining = migrated.discrete_history_events(
+                compressor_id=compressor_id,
+                start_utc="2020-01-01T00:00:30Z",
+                end_utc="2020-01-02T00:00:00Z",
+            )
+            self.assertEqual(len(remaining), 2)
+            self.assertEqual(remaining[0]["captured_at_utc"], "2020-01-01T00:01:00Z")
+            migrated.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2020-01-01T00:00:30Z",
+                raw_before_utc="2020-01-01T00:00:30Z",
+            )
+            self.assertEqual(migrated.table_counts()["discrete_state_events"], 2)
+
+    def test_fault_mode_and_both_state_decoders_are_captured_as_discrete_events(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(Path(directory) / "sullairlink.sqlite3")
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            register_keys = ("fault", "mode", "state", "ws_state")
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="fast",
+                source="test",
+                connection_state="connected",
+                observations=tuple(
+                    RegisterObservation(
+                        register_key=key,
+                        raw_words=(1,),
+                        decoded_json={"raw": 1, "label": f"value-{key}"},
+                    )
+                    for key in register_keys
+                ),
+                started_at_utc="2020-01-01T00:00:00Z",
+                finished_at_utc="2020-01-01T00:00:01Z",
+            )
+            events = database.discrete_history_events(
+                compressor_id=compressor_id,
+                start_utc="2020-01-01T00:00:00Z",
+                end_utc="2020-01-02T00:00:00Z",
+            )
+            self.assertEqual({event["register_key"] for event in events}, set(register_keys))
+            self.assertEqual(
+                {event["decoder"] for event in events},
+                {"fault_code", "mode_code", "sts_state_code", "state_code"},
+            )
 
     def test_range_history_covers_more_than_500_samples_with_bounded_time_buckets(self):
         with self.database_fixture() as directory:

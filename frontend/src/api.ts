@@ -72,6 +72,31 @@ export type HistoryPayload = {
   offline_intervals?: { started_at_utc: string; finished_at_utc: string; poll_group: string }[]
   error?: string
 }
+export type DiscreteHistoryEvent = {
+  id: number
+  captured_at_utc: string
+  event_type: 'initial' | 'value_change' | 'quality_change'
+  decoder: string
+  previous_value: Record<string, unknown> | null
+  new_value: Record<string, unknown> | null
+  previous_status: string | null
+  previous_error_code: string | null
+  status: string
+  error_code: string | null
+  error_text: string | null
+  register_key: string
+  tag: string
+  description: string
+  catalog_version: string
+}
+export type DiscreteHistoryPayload = {
+  events: DiscreteHistoryEvent[]
+  range?: { start_utc: string; end_utc: string }
+  event_count?: number
+  truncated?: boolean
+  limit?: number
+  error?: string
+}
 export type DeliveryStatus = {
   enabled?: boolean
   configured?: boolean
