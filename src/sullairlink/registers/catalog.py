@@ -148,6 +148,15 @@ class RegisterDefinition:
                 "label": PRESSURE_UNIT_CODES.get(value, "Unlisted pressure unit code"),
             }
 
+        if self.decoder == "temperature_units":
+            return {
+                "raw": value,
+                "label": TEMPERATURE_UNIT_CODES.get(value, "Unlisted temperature unit code"),
+            }
+
+        if self.decoder == "mode_set":
+            return {"raw": value, "label": MODE_SET_CODES.get(value, "Unlisted operating mode code")}
+
         if self.decoder == "state_code":
             return {"raw": value, "label": STATE_CODES.get(value, "Unknown state")}
 
@@ -385,6 +394,16 @@ PRESSURE_UNIT_CODES = {
     2: "kPa",
 }
 
+TEMPERATURE_UNIT_CODES = {
+    0: "degF",
+    1: "degC",
+}
+
+MODE_SET_CODES = {
+    1: "Constant",
+    2: "Auto",
+}
+
 STATE_CODES = {
     1: "Power-up",
     2: "Faulted",
@@ -429,8 +448,10 @@ VALUE_LABELS = tuple(
             raw,
             label,
             "Controller language selection code",
-            "Controller model applicability not independently verified",
-            source_document="Project-provided language code list",
+            "STS controller",
+            source_document="02250236-348_STS_Modbus.pdf",
+            source_page="25",
+            verified=True,
         )
         for raw, label in LANGUAGE_CODES.items()
     ]
@@ -440,10 +461,34 @@ VALUE_LABELS = tuple(
             raw,
             label,
             "Pressure unit selection code",
-            "Controller model applicability not independently verified",
-            source_document="Project-provided pressure unit code list",
+            "STS controller",
+            source_document="02250236-348_STS_Modbus.pdf",
+            source_page="25",
+            verified=True,
         )
         for raw, label in PRESSURE_UNIT_CODES.items()
+    ]
+    + [
+        RegisterValueLabel(
+            "temperature_units",
+            raw,
+            label,
+            "Temperature unit selection code",
+            "STS controller applicability not independently verified",
+            source_document="Project-provided register-definition excerpt",
+        )
+        for raw, label in TEMPERATURE_UNIT_CODES.items()
+    ]
+    + [
+        RegisterValueLabel(
+            "mode_set",
+            raw,
+            label,
+            "Operating mode setting code",
+            "STS controller applicability not independently verified",
+            source_document="Project-provided register-definition excerpt",
+        )
+        for raw, label in MODE_SET_CODES.items()
     ]
     + [
         RegisterValueLabel(
@@ -1142,6 +1187,7 @@ __all__ = [
     "FAULT_CODE_MAX",
     "FAULT_CODE_MIN",
     "LANGUAGE_CODES",
+    "MODE_SET_CODES",
     "MODE_CODES",
     "PRESSURE_UNIT_CODES",
     "READ_HOLDING_REGISTERS",
@@ -1150,6 +1196,7 @@ __all__ = [
     "RegisterValueLabel",
     "SPECIFICATION",
     "SPECIFICATION_URL",
+    "TEMPERATURE_UNIT_CODES",
     "STS_STATE_CODES",
     "STATE_CODES",
     "VALUE_LABELS",

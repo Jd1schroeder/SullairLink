@@ -912,9 +912,13 @@ onBeforeUnmount(() => {
       <div class="kv modal-grid">
         <div><small>Catalog description</small><strong>{{ selected.description || selected.key }}</strong></div>
         <div v-for="item in [['Documented address',selected.documented_address ?? selected.address],['Wire address',selected.wire_address],['Width',selected.width],['Function',selected.function_code],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div>
+        <div v-if="selected.minimum != null || selected.default != null || selected.maximum != null">
+          <small>Documented raw limits</small>
+          <strong>Min {{ selected.minimum ?? '—' }} · Default {{ selected.default ?? '—' }} · Max {{ selected.maximum ?? '—' }}</strong>
+        </div>
       </div>
-      <!-- Compact unit and language enums open by default; longer state lists stay collapsed. -->
-      <details v-if="selected.value_labels?.length" class="register-value-labels" :open="['language', 'pressure_units'].includes(selected.decoder || '')">
+      <!-- Compact enums open by default; longer state lists stay collapsed. -->
+      <details v-if="selected.value_labels?.length" class="register-value-labels" :open="['language', 'mode_set', 'pressure_units', 'temperature_units'].includes(selected.decoder || '')">
         <summary>Value definitions ({{ selected.value_labels.length }})</summary>
         <div class="table-wrap">
           <table>

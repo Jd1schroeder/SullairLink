@@ -25,6 +25,9 @@ export type RegisterDefinition = {
   metric?: string
   unit?: string
   scale?: number | string
+  minimum?: number | null
+  default?: number | null
+  maximum?: number | null
   raw_type?: string
   decoder?: string
   access?: string

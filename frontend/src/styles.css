@@ -565,16 +565,24 @@ pre {
   max-width: 820px;
   width: 100%;
   max-height: 90vh;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--panel);
   border: 1px solid var(--border-modal);
   border-radius: 4px;
-  padding: 22px;
+  padding: 0 22px 22px;
 }
 .modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
   display: flex;
   justify-content: space-between;
   gap: 15px;
+  margin: 0 -22px;
+  padding: 18px 22px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--panel);
 }
 .modal h2 {
   margin: 0 0 5px;
@@ -633,7 +641,23 @@ pre {
   font-weight: 600;
 }
 .register-value-labels .table-wrap {
+  max-height: none;
+  overflow: visible;
   margin-top: 8px;
+}
+.register-value-labels table {
+  min-width: 0;
+  table-layout: fixed;
+}
+.register-value-labels th {
+  position: static;
+  padding: 10px 12px;
+}
+.register-value-labels th:nth-child(1) { width: 15%; }
+.register-value-labels th:nth-child(2) { width: 20%; }
+.register-value-labels th:nth-child(3) { width: 65%; }
+.register-value-labels td {
+  overflow-wrap: anywhere;
 }
 .register-value-labels td small {
   display: block;

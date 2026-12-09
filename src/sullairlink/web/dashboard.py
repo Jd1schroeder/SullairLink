@@ -120,10 +120,12 @@ def register_library_payload():
             DATABASE.value_labels_for_register(register_key=register.key)
             if register.decoder in (
                 'language',
+                'mode_set',
                 'mode_code',
                 'pressure_units',
                 'state_code',
                 'sts_state_code',
+                'temperature_units',
             )
             else []
         )
