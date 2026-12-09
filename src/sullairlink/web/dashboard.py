@@ -295,6 +295,174 @@ def drive_diagnostics_payload():
                 client.close()
 
 
+def sequence_diagnostics_payload():
+    """Read sequence status and settings on demand without recording them.
+
+    Consecutive catalog addresses are read as contiguous blocks to keep one
+    page refresh to a small number of Modbus transactions. If a block read is
+    rejected, retry its points individually so one unsupported address does
+    not hide valid neighboring values. Holding-register settings are read
+    only; this endpoint never issues a write function.
+    """
+
+    definitions = sorted(
+        (
+            register
+            for register in ALL_REGISTERS
+            if register.category in ('sequencing', 'sequencing_settings')
+        ),
+        key=lambda register: (register.function_code or 0, register.address),
+    )
+    rows = {
+        register.key: {
+            'key': register.key,
+            'tag': register.tag,
+            'description': register.description,
+            'category': register.category,
+            'documented_address': register.address,
+            'documented_address_end': register.address_end,
+            'wire_address': register.wire_address,
+            'function_code': register.function_code,
+            'count': register.width,
+            'unit': register.unit or '',
+            'scale': register.scale,
+            'implementation_status': register.implementation_status,
+            'minimum': register.minimum,
+            'default': register.default,
+            'maximum': register.maximum,
+            'notes': register.notes,
+            'raw': None,
+            'value': None,
+            'connected': False,
+            'read_at_utc': None,
+            'error': None,
+        }
+        for register in definitions
+    }
+    if not definitions:
+        return {'connected': False, 'registers': [], 'error': 'No sequence points are cataloged.'}
+
+    # Build blocks only across documented adjacent words using the same
+    # Modbus function. Never include undocumented holes to save requests.
+    groups = []
+    for register in definitions:
+        if (
+            groups
+            and groups[-1][-1].function_code == register.function_code
+            and groups[-1][-1].address_end + 1 == register.address
+        ):
+            groups[-1].append(register)
+        else:
+            groups.append([register])
+
+    def read_group(client, group):
+        first = group[0]
+        count = sum(register.width for register in group)
+        if first.function_code == 4:
+            return client.read_input_registers(
+                address=first.wire_address,
+                count=count,
+                device_id=CONFIG.device_id,
+            )
+        if first.function_code == 3:
+            return client.read_holding_registers(
+                address=first.wire_address,
+                count=count,
+                device_id=CONFIG.device_id,
+            )
+        raise ValueError(f'Function code is not validated for {first.key}')
+
+    def store_value(client, register, row):
+        if register.function_code == 4:
+            response = client.read_input_registers(
+                address=register.wire_address,
+                count=register.width,
+                device_id=CONFIG.device_id,
+            )
+        elif register.function_code == 3:
+            response = client.read_holding_registers(
+                address=register.wire_address,
+                count=register.width,
+                device_id=CONFIG.device_id,
+            )
+        else:
+            row['error'] = f'Function code is not validated for {register.key}'
+            return
+        if response.isError():
+            row['error'] = str(response)
+            return
+        words = list(response.registers)
+        row['raw'] = words[0] if register.width == 1 else words
+        row['value'] = register.decode(words)
+        row['connected'] = True
+        row['read_at_utc'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+    client = None
+    with read_lock:
+        try:
+            client = ModbusTcpClient(
+                host=CONFIG.compressor_ip,
+                port=CONFIG.modbus_port,
+                timeout=2,
+                retries=0,
+            )
+            if not client.connect():
+                for row in rows.values():
+                    row['error'] = 'TCP connection failed'
+                return {'connected': False, 'registers': list(rows.values())}
+
+            for group in groups:
+                try:
+                    response = read_group(client, group)
+                except Exception as exc:
+                    # A timeout should not trigger dozens of slower retries.
+                    for register in group:
+                        rows[register.key]['error'] = f'{type(exc).__name__}: {exc}'
+                    continue
+
+                if response.isError():
+                    # An explicit Modbus exception is a quick, definitive
+                    # response. Isolate the unsupported point(s) individually.
+                    for register in group:
+                        row = rows[register.key]
+                        try:
+                            store_value(client, register, row)
+                        except Exception as exc:
+                            row['error'] = f'{type(exc).__name__}: {exc}'
+                    continue
+
+                words = list(response.registers)
+                expected_count = sum(register.width for register in group)
+                if len(words) != expected_count:
+                    error = f'Incomplete block response: expected {expected_count} words, received {len(words)}'
+                    for register in group:
+                        rows[register.key]['error'] = error
+                    continue
+
+                offset = 0
+                read_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
+                for register in group:
+                    register_words = words[offset:offset + register.width]
+                    row = rows[register.key]
+                    try:
+                        row['raw'] = register_words[0] if register.width == 1 else register_words
+                        row['value'] = register.decode(register_words)
+                        row['connected'] = True
+                        row['read_at_utc'] = read_at
+                    except Exception as exc:
+                        row['error'] = f'{type(exc).__name__}: {exc}'
+                    offset += register.width
+            return {'connected': True, 'registers': list(rows.values())}
+        except Exception as exc:
+            for row in rows.values():
+                if row['error'] is None and row['raw'] is None:
+                    row['error'] = f'{type(exc).__name__}: {exc}'
+            return {'connected': False, 'registers': list(rows.values())}
+        finally:
+            if client is not None:
+                client.close()
+
+
 def _add_history_gap_markers(
     observations, offline_intervals, *, gap_threshold_seconds, counter_events=()
 ):
@@ -734,6 +902,9 @@ class Handler(BaseHTTPRequestHandler):
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/drive-diagnostics':
                 payload = json.dumps(drive_diagnostics_payload()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/sequence-diagnostics':
+                payload = json.dumps(sequence_diagnostics_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/history':
                 query = parse_qs(parsed.query)

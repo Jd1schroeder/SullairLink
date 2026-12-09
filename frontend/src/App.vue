@@ -6,13 +6,14 @@ import logoUrl from './assets/sullairlink_logo.png'
 import DeliverySettings from './components/DeliverySettings.vue'
 import DriveDiagnostics from './components/DriveDiagnostics.vue'
 import RegisterExplorer from './components/RegisterExplorer.vue'
+import SequenceDiagnostics from './components/SequenceDiagnostics.vue'
 import { useSoftwareUpdates } from './composables/useSoftwareUpdates'
 
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
-type View = 'overview' | 'alarms' | 'trends' | 'events' | 'drive' | 'registers' | 'settings'
+type View = 'overview' | 'alarms' | 'trends' | 'events' | 'sequence' | 'drive' | 'registers' | 'settings'
 type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'delivery' | 'updates'
-const views: View[] = ['overview', 'alarms', 'trends', 'events', 'drive', 'registers', 'settings']
+const views: View[] = ['overview', 'alarms', 'trends', 'events', 'sequence', 'drive', 'registers', 'settings']
 const settingsSections: { key: SettingsSection; label: string }[] = [
   { key: 'equipment', label: 'Equipment' },
   { key: 'collection', label: 'Data collection' },
@@ -83,6 +84,7 @@ const pageInfo: Record<View, [string, string]> = {
   alarms: ['Alarm summary', 'Active abnormal conditions and communication status'],
   trends: ['Trends', 'Recorded numeric history for selected metrics'],
   events: ['Events', 'Recorded state, mode, and fault transitions'],
+  sequence: ['Sequence diagnostics', 'Read-only sequence values and address verification'],
   drive: ['Drive diagnostics', 'Read-only VFD values and register verification'],
   registers: ['Register explorer', 'Catalog reference and pilot tracking scope'],
   settings: ['Settings', 'Equipment, data collection, display, alarms, data export, and software updates'],
@@ -690,6 +692,12 @@ onBeforeUnmount(() => {
       />
       <DriveDiagnostics
         v-if="view === 'drive'"
+        :registers="catalog.registers"
+        :display-names="operatorLabels"
+        :time-zone="displaySettings.timeZone"
+      />
+      <SequenceDiagnostics
+        v-if="view === 'sequence'"
         :registers="catalog.registers"
         :display-names="operatorLabels"
         :time-zone="displaySettings.timeZone"
