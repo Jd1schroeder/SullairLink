@@ -139,6 +139,9 @@ class RegisterDefinition:
         if self.decoder == "mode_code":
             return {"raw": value, "label": MODE_CODES.get(value, "Unknown mode")}
 
+        if self.decoder == "language":
+            return {"raw": value, "label": LANGUAGE_CODES.get(value, "Unlisted language code")}
+
         if self.decoder == "state_code":
             return {"raw": value, "label": STATE_CODES.get(value, "Unknown state")}
 
@@ -358,6 +361,18 @@ MODE_CODES = {
     2: "Automatic mode",
 }
 
+# Keep code 2 unassigned: it was not present in the supplied mapping.
+LANGUAGE_CODES = {
+    0: "English",
+    1: "Chinese",
+    3: "French",
+    4: "German",
+    5: "Japanese",
+    6: "Portuguese",
+    7: "Russian",
+    8: "Spanish",
+}
+
 STATE_CODES = {
     1: "Power-up",
     2: "Faulted",
@@ -397,6 +412,17 @@ STS_STATE_CODES = {**STATE_CODES, 5: "Standby"}
 
 VALUE_LABELS = tuple(
     [
+        RegisterValueLabel(
+            "language",
+            raw,
+            label,
+            "Controller language selection code",
+            "Controller model applicability not independently verified",
+            source_document="Project-provided language code list",
+        )
+        for raw, label in LANGUAGE_CODES.items()
+    ]
+    + [
         RegisterValueLabel(
             "mode", raw, label, "STS operating mode", "STS controller", verified=True
         )
@@ -845,7 +871,7 @@ for key, tag, address, description, metric, unit, scale, minimum, default, maxim
     ("modulate_mode", "MODULATE", 51024, "Modulation selection", "modulate_mode", None, 1.0, 0, 1, 1, "modulate_mode"),
     ("clear_recent", "CLEAR_RECENT", 51025, "Clear recent VFD data flag", "clear_recent", None, 1.0, 0, 0, 1, None),
     ("vfd_kwh_cost", "VFD_KWHCOST", 51026, "Cost per kWh", "vfd_kwh_cost", None, 1.0, 1, 70, 999, None),
-    ("language", "LANGUAGE", 51027, "Controller language selection", "language", None, 1.0, 0, 1, 6, "language"),
+    ("language", "LANGUAGE", 51027, "Controller language selection", "language", None, 1.0, 0, 1, 8, "language"),
     ("pressure_units", "UNITS_PRESS", 51028, "Pressure unit selection", "pressure_units", None, 1.0, 0, 0, 2, "pressure_units"),
     ("temperature_units", "TEMP_UNITS", 51029, "Temperature unit selection", "temperature_units", None, 1.0, 0, 0, 1, "temperature_units"),
     ("mode_set", "MODE_SET", 51030, "Operating mode setting", "mode_set", None, 1.0, 1, 1, 2, "mode_set"),
@@ -1092,6 +1118,7 @@ __all__ = [
     "DOCUMENTATION_GAPS",
     "FAULT_CODE_MAX",
     "FAULT_CODE_MIN",
+    "LANGUAGE_CODES",
     "MODE_CODES",
     "READ_HOLDING_REGISTERS",
     "READ_INPUT_REGISTERS",

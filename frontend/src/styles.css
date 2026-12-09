@@ -618,6 +618,20 @@ pre {
 .display-name-editor p {
   margin: 8px 0;
 }
+.register-value-labels {
+  margin-top: 14px;
+}
+.register-value-labels summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 600;
+}
+.register-value-labels .table-wrap {
+  margin-top: 8px;
+}
+.register-value-labels td small {
+  display: block;
+}
 @media (max-width: 800px) {
   .shell {
     display: block;

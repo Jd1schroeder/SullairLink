@@ -118,7 +118,7 @@ The Sullair specification lists the clock tags at documented addresses 52516-525
 | `modulate_mode` / `MODULATE` | 51024 | 51023 | 1 | 3 | Modulation selection | modulate_mode - - - x1 | `modulate_mode` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
 | `clear_recent` / `CLEAR_RECENT` | 51025 | 51024 | 1 | 3 | Clear recent VFD data flag | clear_recent - - - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
 | `vfd_kwh_cost` / `VFD_KWHCOST` | 51026 | 51025 | 1 | 3 | Cost per kWh | vfd_kwh_cost - - - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
-| `language` / `LANGUAGE` | 51027 | 51026 | 1 | 3 | Controller language selection | language - - - x1 | `language` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
+| `language` / `LANGUAGE` | 51027 | 51026 | 1 | 3 | Controller language selection | language - - - x1 | `language` - `catalog_only` | Codes are cataloged below from the project-provided list; catalog raw-value bounds are 0-8. Register is documented as read/write; application policy permits reads only. |
 | `pressure_units` / `UNITS_PRESS` | 51028 | 51027 | 1 | 3 | Pressure unit selection | pressure_units - - - x1 | `pressure_units` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
 | `temperature_units` / `TEMP_UNITS` | 51029 | 51028 | 1 | 3 | Temperature unit selection | temperature_units - - - x1 | `temperature_units` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
 | `mode_set` / `MODE_SET` | 51030 | 51029 | 1 | 3 | Operating mode setting | mode_set - - - x1 | `mode_set` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
@@ -538,6 +538,8 @@ The code expands 200 records. Layout spans documented registers 57001–58600; e
 Verify these against the manuals before declaring authoritative.
 
 **STS modes:** 0 = Manually stopped; 1 = Constant mode; 2 = Automatic mode
+
+**Controller language selection (register 51027):** 0 = English; 1 = Chinese; 3 = French; 4 = German; 5 = Japanese; 6 = Portuguese; 7 = Russian; 8 = Spanish. Code 2 is not defined by the project-provided list and remains unlabeled. These labels are not independently verified against the installed controller firmware.
 
 **STS states:** 1 = Power-up; 2 = Faulted; 3 = Ready; 4 = Enabled; 5 = Standby on the installed controller (Modbus specification label: Auto-enabled); 6 = Waiting for blowdown; 7 = Prestart; 8 = Start; 9 = Pause; 10 = Unloaded; 11 = Loading; 12 = Full load; 13 = Modulating; 14 = Stopping; 15 = Remote unload; 16 = Remote stopping; 17 = Faulting; 18 = Unloading; 19 = Remote unloading; 20 = Pre-cool dryer; 21 = Flush water; 22 = Fill water; 23 = Jog water pump; 24 = Post-run fluid pump; 25 = Pre-run fluid pump; 26 = Post-run fluid pump - remote; 27 = Post-run fluid pump - automatic; 28 = Brownout
 

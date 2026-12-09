@@ -913,6 +913,22 @@ onBeforeUnmount(() => {
         <div><small>Catalog description</small><strong>{{ selected.description || selected.key }}</strong></div>
         <div v-for="item in [['Documented address',selected.documented_address ?? selected.address],['Wire address',selected.wire_address],['Width',selected.width],['Function',selected.function_code],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div>
       </div>
+      <!-- Language codes open by default; other enum lists stay collapsed to keep the details popup compact. -->
+      <details v-if="selected.value_labels?.length" class="register-value-labels" :open="selected.decoder === 'language'">
+        <summary>Value definitions ({{ selected.value_labels.length }})</summary>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Raw value</th><th>Meaning</th><th>Source / verification</th></tr></thead>
+            <tbody>
+              <tr v-for="valueLabel in selected.value_labels" :key="valueLabel.raw_value">
+                <td>{{ valueLabel.raw_value }}</td>
+                <td>{{ valueLabel.label }}</td>
+                <td>{{ valueLabel.source_document || 'Unspecified' }}<small v-if="valueLabel.source_page"> · {{ valueLabel.source_page }}</small><small v-if="valueLabel.model_scope"> · {{ valueLabel.model_scope }}</small><small> · {{ valueLabel.verified ? 'Verified' : 'Not independently verified' }}</small></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
       <div class="live">
         <div class="eyebrow">Live data preview</div>
         <strong v-if="previewLoading">Reading...</strong>
