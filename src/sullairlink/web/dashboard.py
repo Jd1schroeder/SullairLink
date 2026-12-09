@@ -118,7 +118,13 @@ def register_library_payload():
         payload['pilot_display_label'] = point.display_label if point else None
         payload['value_labels'] = (
             DATABASE.value_labels_for_register(register_key=register.key)
-            if register.decoder in ('language', 'mode_code', 'state_code', 'sts_state_code')
+            if register.decoder in (
+                'language',
+                'mode_code',
+                'pressure_units',
+                'state_code',
+                'sts_state_code',
+            )
             else []
         )
         registers.append(payload)

@@ -142,6 +142,12 @@ class RegisterDefinition:
         if self.decoder == "language":
             return {"raw": value, "label": LANGUAGE_CODES.get(value, "Unlisted language code")}
 
+        if self.decoder == "pressure_units":
+            return {
+                "raw": value,
+                "label": PRESSURE_UNIT_CODES.get(value, "Unlisted pressure unit code"),
+            }
+
         if self.decoder == "state_code":
             return {"raw": value, "label": STATE_CODES.get(value, "Unknown state")}
 
@@ -373,6 +379,12 @@ LANGUAGE_CODES = {
     8: "Spanish",
 }
 
+PRESSURE_UNIT_CODES = {
+    0: "psig",
+    1: "bar",
+    2: "kPa",
+}
+
 STATE_CODES = {
     1: "Power-up",
     2: "Faulted",
@@ -421,6 +433,17 @@ VALUE_LABELS = tuple(
             source_document="Project-provided language code list",
         )
         for raw, label in LANGUAGE_CODES.items()
+    ]
+    + [
+        RegisterValueLabel(
+            "pressure_units",
+            raw,
+            label,
+            "Pressure unit selection code",
+            "Controller model applicability not independently verified",
+            source_document="Project-provided pressure unit code list",
+        )
+        for raw, label in PRESSURE_UNIT_CODES.items()
     ]
     + [
         RegisterValueLabel(
@@ -1120,6 +1143,7 @@ __all__ = [
     "FAULT_CODE_MIN",
     "LANGUAGE_CODES",
     "MODE_CODES",
+    "PRESSURE_UNIT_CODES",
     "READ_HOLDING_REGISTERS",
     "READ_INPUT_REGISTERS",
     "RegisterDefinition",
