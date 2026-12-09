@@ -376,7 +376,9 @@ MODE_CODES = {
     2: "Automatic mode",
 }
 
-# Keep code 2 unassigned: it was not present in the supplied mapping.
+# The supplied language list includes codes 7 and 8 although its maximum field
+# says 6. Treat that limit as a likely document typo and retain all listed codes.
+# Code 2 remains unassigned because it is absent from the supplied mapping.
 LANGUAGE_CODES = {
     0: "English",
     1: "Chinese",

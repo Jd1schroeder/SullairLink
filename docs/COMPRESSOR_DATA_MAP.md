@@ -118,7 +118,7 @@ The Sullair specification lists the clock tags at documented addresses 52516-525
 | `modulate_mode` / `MODULATE` | 51024 | 51023 | 1 | 3 | Modulation selection | modulate_mode - - - x1 | `modulate_mode` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
 | `clear_recent` / `CLEAR_RECENT` | 51025 | 51024 | 1 | 3 | Clear recent VFD data flag | clear_recent - - - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
 | `vfd_kwh_cost` / `VFD_KWHCOST` | 51026 | 51025 | 1 | 3 | Cost per kWh | vfd_kwh_cost - - - x1 | `raw` - `catalog_only` | Documented as read/write; this catalog and application policy permit reads only. |
-| `language` / `LANGUAGE` | 51027 | 51026 | 1 | 3 | Controller language selection | language - - - x1 | `language` - `catalog_only` | Codes are cataloged below from the project-provided list; catalog raw-value bounds are 0-8. Register is documented as read/write; application policy permits reads only. |
+| `language` / `LANGUAGE` | 51027 | 51026 | 1 | 3 | Controller language selection | language - - - x1 | `language` - `catalog_only` | The specification's maximum field says 6, but its language list includes codes 7 and 8; treated as a likely typo, so catalog raw-value bounds are 0-8. Register is documented as read/write; application policy permits reads only. |
 | `pressure_units` / `UNITS_PRESS` | 51028 | 51027 | 1 | 3 | Pressure unit selection | pressure_units - - - x1 | `pressure_units` - `catalog_only` | Codes are cataloged below from the project-provided list (0-2). Register is documented as read/write; application policy permits reads only. |
 | `temperature_units` / `TEMP_UNITS` | 51029 | 51028 | 1 | 3 | Temperature unit selection | temperature_units - - - x1 | `temperature_units` - `catalog_only` | Values from the supplied register-definition excerpt; application policy permits reads only. |
 | `mode_set` / `MODE_SET` | 51030 | 51029 | 1 | 3 | Operating mode setting | mode_set - - - x1 | `mode_set` - `catalog_only` | Values from the supplied register-definition excerpt; further detail references a `UM_...` entry not fully visible in the excerpt. Application policy permits reads only. |
@@ -539,7 +539,7 @@ The language and pressure-unit mappings below are verified against page 25 of `0
 
 **STS modes:** 0 = Manually stopped; 1 = Constant mode; 2 = Automatic mode
 
-**Controller language selection (register 51027):** 0 = English; 1 = Chinese; 3 = French; 4 = German; 5 = Japanese; 6 = Portuguese; 7 = Russian; 8 = Spanish. Code 2 is not listed on page 25 and remains unlabeled.
+**Controller language selection (register 51027):** 0 = English; 1 = Chinese; 3 = French; 4 = German; 5 = Japanese; 6 = Portuguese; 7 = Russian; 8 = Spanish. Code 2 is not listed on page 25 and remains unlabeled. The specification's separate maximum field says 6 despite listing codes 7 and 8; this is treated as a likely documentation typo pending vendor clarification.
 
 **Pressure unit selection (register 51028):** 0 = psig; 1 = bar; 2 = kPa.
 
