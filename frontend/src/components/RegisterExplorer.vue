@@ -5,6 +5,7 @@ import type { RegisterDefinition } from '../api'
 
 const props = defineProps<{
   registers: RegisterDefinition[]
+  displayNames?: Record<string, string>
   fastIntervalSeconds?: number
   counterIntervalSeconds?: number
 }>()
@@ -24,17 +25,24 @@ const pageSize = ref(10)
 
 const categories = computed(() => [...new Set(props.registers.map((item) => item.category).filter(Boolean))].sort())
 const sortLabels: Record<SortKey, string> = {
-  key: 'Register', description: 'Description', address: 'Documented / wire address',
+  key: 'Register', description: 'Display name', address: 'Documented / wire address',
   function: 'Function', unit: 'Unit', tracking: 'Pilot tracking', evidence: 'Catalog evidence',
 }
 const columns: Array<{ key: SortKey; label: string }> = [
-  { key: 'key', label: 'Register' }, { key: 'description', label: 'Description' },
+  { key: 'key', label: 'Register' }, { key: 'description', label: 'Display name' },
   { key: 'address', label: 'Documented / wire' }, { key: 'function', label: 'Function' },
   { key: 'unit', label: 'Unit' }, { key: 'tracking', label: 'Pilot tracking' },
   { key: 'evidence', label: 'Catalog evidence' },
 ]
+function displayName(item: RegisterDefinition) {
+  // New overrides use catalog identity; the dashboard-key fallback preserves existing saved labels.
+  const dashboardLabel = item.pilot_dashboard_key
+    ? props.displayNames?.[item.pilot_dashboard_key]
+    : undefined
+  return props.displayNames?.[item.key] || dashboardLabel || item.description || item.key
+}
 const filteredRegisters = computed(() => props.registers.filter((item) => {
-  const haystack = JSON.stringify(item).toLowerCase()
+  const haystack = `${JSON.stringify(item)} ${displayName(item)}`.toLowerCase()
   return (!search.value || haystack.includes(search.value.toLowerCase())) &&
     (!category.value || item.category === category.value) &&
     (scope.value !== 'pilot' || !!item.pilot_tracking)
@@ -42,7 +50,7 @@ const filteredRegisters = computed(() => props.registers.filter((item) => {
   const getValue = (item: RegisterDefinition): string => {
     switch (sortBy.value) {
       case 'key': return item.key
-      case 'description': return item.description || item.key
+      case 'description': return displayName(item)
       case 'address': return String(item.documented_address ?? item.address ?? '')
       case 'function': return String(item.function_code ?? '')
       case 'unit': return item.unit || ''
@@ -121,9 +129,9 @@ function goToPage(nextPage: number) {
             </tr>
           </thead>
           <tbody v-if="pagedRegisters.length">
-            <tr v-for="item in pagedRegisters" :key="item.key" tabindex="0" :aria-label="`Open read-only preview for ${item.description || item.key}`" @click="emit('select', item)" @keydown.enter.prevent="emit('select', item)" @keydown.space.prevent="emit('select', item)">
+            <tr v-for="item in pagedRegisters" :key="item.key" tabindex="0" :aria-label="`Open read-only definition for ${displayName(item)}`" @click="emit('select', item)" @keydown.enter.prevent="emit('select', item)" @keydown.space.prevent="emit('select', item)">
               <td><strong>{{ item.key }}</strong></td>
-              <td>{{ item.description }}</td>
+              <td>{{ displayName(item) }}</td>
               <td>{{ item.documented_address ?? item.address ?? '—' }} / {{ item.wire_address ?? '—' }}</td>
               <td>{{ item.function_code }}</td>
               <td>{{ item.unit || '—' }}</td>

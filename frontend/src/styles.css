@@ -598,6 +598,26 @@ pre {
 .modal-grid {
   margin-top: 18px;
 }
+.display-name-editor {
+  margin: 16px 0 0;
+}
+.display-name-editor label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.display-name-editor input {
+  width: 100%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 9px;
+  color: var(--text);
+}
+.display-name-editor p {
+  margin: 8px 0;
+}
 @media (max-width: 800px) {
   .shell {
     display: block;
@@ -847,12 +867,6 @@ section[v-if="view === 'alarms'"] .section-head .pill {
   background: var(--surface-alarm);
 }
 .history-action-danger .danger-action {
-  margin-top: 0;
-}
-.terminology-card {
-  margin-top: 14px;
-}
-.terminology-card h2 {
   margin-top: 0;
 }
 .alarm-banner {

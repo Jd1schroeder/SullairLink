@@ -3,7 +3,6 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 
 import { CircleAlert, TriangleAlert, X } from '@lucide/vue'
 import { api, type Catalog, type CounterHistoryEvent, type DeliveryStatus, type DiscreteHistoryEvent, type DiscreteHistoryPayload, type HistoryPayload, type Observation, type RegisterDefinition, type Snapshot } from './api'
 import logoUrl from './assets/sullairlink_logo.png'
-import OperatorTerminology from './components/OperatorTerminology.vue'
 import DeliverySettings from './components/DeliverySettings.vue'
 import RegisterExplorer from './components/RegisterExplorer.vue'
 import { useSoftwareUpdates } from './composables/useSoftwareUpdates'
@@ -11,14 +10,13 @@ import { useSoftwareUpdates } from './composables/useSoftwareUpdates'
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
 type View = 'overview' | 'alarms' | 'trends' | 'events' | 'registers' | 'settings'
-type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'terminology' | 'delivery' | 'updates'
+type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'delivery' | 'updates'
 const views: View[] = ['overview', 'alarms', 'events', 'trends', 'registers', 'settings']
 const settingsSections: { key: SettingsSection; label: string }[] = [
   { key: 'equipment', label: 'Equipment' },
   { key: 'collection', label: 'Data collection' },
   { key: 'display', label: 'Display' },
   { key: 'alarms', label: 'Alarms' },
-  { key: 'terminology', label: 'Labels' },
   { key: 'delivery', label: 'Data export' },
   { key: 'updates', label: 'Software update' },
 ]
@@ -57,11 +55,16 @@ const settingsSection = ref<SettingsSection>(initialHash === 'delivery' ? 'deliv
 const identityForm = ref({ name: '', model: '', serial_number: '' })
 const displaySettings = ref({ unitSystem: 'imperial', temperatureUnit: 'F', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, precision: 2, staleSeconds: 15, startupView: 'overview' })
 const alarmSettings = ref({ communicationDelaySeconds: 10, bannerEnabled: true })
-const operatorLabels = ref<Record<string, string>>({
+// Keep the older dashboard aliases as fallbacks while register-key display names are adopted.
+const defaultOperatorLabels: Record<string, string> = {
   discharge: 'Package pressure', sump: 'Sump pressure', oil: 'Oil pressure', network: 'Network pressure',
   temperature: 'Discharge temperature', power: 'Package power', current: 'Package current',
   delivery: 'Delivery percentage', airflow: 'Air delivery', state: 'Operating state', mode: 'Operating mode',
-})
+}
+const operatorLabels = ref<Record<string, string>>({ ...defaultOperatorLabels })
+const displayNameInput = ref('')
+const displayNameSaving = ref(false)
+const displayNameMessage = ref('')
 let liveTimer: number | undefined
 let liveRequestActive = false
 const LIVE_REFRESH_MS = 5000
@@ -79,7 +82,7 @@ const pageInfo: Record<View, [string, string]> = {
   trends: ['Trends', 'Recorded numeric history for selected metrics'],
   events: ['Events', 'Recorded state, mode, and fault transitions'],
   registers: ['Register explorer', 'Catalog reference and pilot tracking scope'],
-  settings: ['Settings', 'Equipment, data collection, display, alarms, labels, data export, and software updates'],
+  settings: ['Settings', 'Equipment, data collection, display, alarms, data export, and software updates'],
 }
 const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 const fallbackTimeZones = [
@@ -266,6 +269,18 @@ function formatTemperature(raw: unknown, sourceUnit?: string) {
   else if (unit === 'degc' && targetUnit === 'F') temperature = raw * 9 / 5 + 32
   return `${temperature.toFixed(1)}° ${targetUnit}`
 }
+function registerDisplayName(item: RegisterDefinition) {
+  const dashboardKey = item.pilot_dashboard_key || ''
+  return operatorLabels.value[item.key]
+    || (dashboardKey ? operatorLabels.value[dashboardKey] : '')
+    || item.pilot_display_label
+    || item.description
+    || item.key
+}
+function registerDisplayNameForKey(key: string, fallback?: string | null) {
+  const definition = catalog.value.registers.find((item) => item.key === key)
+  return definition ? registerDisplayName(definition) : operatorLabels.value[key] || fallback || key
+}
 function value(key: string, fallback = '—') {
   const item = snapshot.value.values?.[key]
   if (!item) return fallback
@@ -277,7 +292,6 @@ function value(key: string, fallback = '—') {
 function contextValue(item: RegisterDefinition) {
   return item.pilot_dashboard_key === 'fault' ? faultLabel.value : value(item.pilot_dashboard_key || item.key)
 }
-function label(key: string, fallback: string) { return operatorLabels.value[key] || fallback }
 function counter(key: string) {
   const item = snapshot.value.counters?.[key]
   if (!item) return '—'
@@ -406,14 +420,6 @@ function saveDisplaySettings() {
   settingsMessage.value = 'Display preferences saved on this browser.'
 }
 function saveAlarmSettings() { localStorage.setItem('sullairlink.alarm', JSON.stringify(alarmSettings.value)); settingsMessage.value = 'Alarm presentation preferences saved on this browser.' }
-function applyOperatorLabels(labels: Record<string, string>) { operatorLabels.value = labels }
-async function saveOperatorLabels() {
-  try {
-    const result = await api<{ labels: Record<string, string> }>('/api/operator-labels', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ labels: operatorLabels.value }) })
-    operatorLabels.value = { ...operatorLabels.value, ...result.labels }
-    settingsMessage.value = 'Labels saved to SQLite.'
-  } catch (error) { settingsMessage.value = String(error) }
-}
 async function loadHistory() {
   const requestId = ++historyRequestId
   historyLoading.value = true
@@ -509,7 +515,42 @@ function counterEventValues(event: CounterHistoryEvent) {
   return `${formatCounterValue(event.previous_value)} → ${formatCounterValue(event.current_value)}`
 }
 async function toggleLogging(enabled: boolean) { snapshot.value = await api<Snapshot>('/api/logging', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }) }
-async function openRegister(item: RegisterDefinition) { selected.value = item; livePreview.value = null; previewLoading.value = true; try { livePreview.value = await api<Record<string, any>>(`/api/register-preview?key=${encodeURIComponent(item.key)}`) } finally { previewLoading.value = false } }
+async function openRegister(item: RegisterDefinition) {
+  selected.value = item
+  displayNameInput.value = registerDisplayName(item)
+  displayNameMessage.value = ''
+  await refreshRegisterPreview(item)
+}
+async function refreshRegisterPreview(item: RegisterDefinition) {
+  livePreview.value = null
+  previewLoading.value = true
+  try { livePreview.value = await api<Record<string, any>>(`/api/register-preview?key=${encodeURIComponent(item.key)}`) }
+  finally { previewLoading.value = false }
+}
+async function saveDisplayName() {
+  if (!selected.value) return
+  const register = selected.value
+  const registerKey = register.key
+  const submittedName = displayNameInput.value.trim()
+  displayNameSaving.value = true
+  displayNameMessage.value = ''
+  try {
+    // Overrides are keyed by immutable catalog identity so names follow a point across every view.
+    const result = await api<{ labels: Record<string, string> }>('/api/operator-labels', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ labels: { [registerKey]: submittedName } }),
+    })
+    operatorLabels.value = { ...defaultOperatorLabels, ...result.labels }
+    if (selected.value?.key === registerKey) displayNameInput.value = registerDisplayName(register)
+    displayNameMessage.value = submittedName
+      ? 'Display name saved to this SullairLink installation.'
+      : 'Display name override removed; showing the pilot label or catalog description.'
+  } catch (error) {
+    displayNameMessage.value = `Could not save display name: ${String(error)}`
+  } finally {
+    displayNameSaving.value = false
+  }
+}
 function closeModal() { selected.value = null; livePreview.value = null }
 
 function handleHashChange() {
@@ -575,6 +616,7 @@ onBeforeUnmount(() => {
       <RegisterExplorer
         v-show="view === 'registers'"
         :registers="catalog.registers"
+        :display-names="operatorLabels"
         :fast-interval-seconds="settings.collection.fast_interval_seconds"
         :counter-interval-seconds="settings.collection.counter_interval_seconds"
         @select="openRegister"
@@ -592,19 +634,19 @@ onBeforeUnmount(() => {
           <div class="muted">Last process/status poll: {{ processPollTime ? formatTimestamp(processPollTime) : 'Waiting for first poll' }}</div>
         </div>
         <div class="context-strip">
-          <div v-for="item in contextPoints" :key="item.key"><span class="context-label">{{ item.pilot_display_label || item.description || item.key }}</span><strong :class="{ 'alarm-text': item.pilot_dashboard_key === 'fault' && faultActive }">{{ contextValue(item) }}</strong></div>
+          <div v-for="item in contextPoints" :key="item.key"><span class="context-label">{{ registerDisplayName(item) }}</span><strong :class="{ 'alarm-text': item.pilot_dashboard_key === 'fault' && faultActive }">{{ contextValue(item) }}</strong></div>
         </div>
         <h2>Tracked process and status points</h2>
         <div class="grid metrics">
           <div v-for="item in liveMetrics" :key="item.key" class="card">
-            <div class="metric-label">{{ label(item.pilot_dashboard_key || item.key, item.pilot_display_label || item.description || item.key) }}</div>
+            <div class="metric-label">{{ registerDisplayName(item) }}</div>
             <div class="metric-value">{{ value(item.pilot_dashboard_key || item.key) }}</div>
           </div>
         </div>
         <div class="grid cols overview-secondary-grid">
           <div class="card list">
             <h2>Tracked usage counters</h2><p class="muted" role="status">{{ counterPollLabel }}</p>
-            <div v-for="item in operationCounters" :key="item.key" class="row"><span>{{ item.pilot_display_label || item.description || item.key }}</span><strong>{{ counter(item.pilot_dashboard_key || item.key) }}</strong></div>
+            <div v-for="item in operationCounters" :key="item.key" class="row"><span>{{ registerDisplayName(item) }}</span><strong>{{ counter(item.pilot_dashboard_key || item.key) }}</strong></div>
           </div>
           <div class="card">
             <div class="section-head"><h2>Telemetry export</h2><span class="pill" :class="deliveryState.className">{{ deliveryState.label }}</span></div>
@@ -622,7 +664,7 @@ onBeforeUnmount(() => {
       </section>
       <section v-else-if="view === 'trends'">
         <div v-if="trendDefinitions.length" class="toolbar trend-toolbar">
-          <label class="trend-select-label">Trend metric<select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ item.description || item.key }}</option></select></label>
+          <label class="trend-select-label">Trend metric<select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ registerDisplayName(item) }}</option></select></label>
           <label class="trend-select-label">Time range<select v-model="historyRangeKey" @change="loadHistory"><option v-for="item in historyRanges" :key="item.key" :value="item.key">{{ item.label }}</option></select></label>
           <button type="button" @click="loadHistory" :disabled="historyLoading">{{ historyLoading ? 'Loading history…' : 'Refresh history' }}</button>
           <span class="pill" aria-live="polite">{{ historyCounts[trendKey] || 0 }} available samples</span>
@@ -668,7 +710,7 @@ onBeforeUnmount(() => {
               <tbody>
                 <tr v-for="event in discreteHistory" :key="event.id">
                   <td>{{ formatTimestamp(event.captured_at_utc) }}</td>
-                  <td><strong>{{ event.description || event.register_key }}</strong><br /><small>{{ event.register_key }}</small></td>
+                  <td><strong>{{ registerDisplayNameForKey(event.register_key, event.description) }}</strong><br /><small>{{ event.register_key }}</small></td>
                   <td>{{ formatDiscreteValue(event.previous_value, event.previous_status) }} → {{ formatDiscreteValue(event.new_value, event.status) }}</td>
                   <td>{{ event.previous_status || '—' }} → {{ event.status }}<span v-if="event.error_code"> ({{ event.error_code }})</span></td>
                   <td>{{ event.event_type.replace('_', ' ') }}</td>
@@ -847,11 +889,39 @@ onBeforeUnmount(() => {
           <pre v-if="updateStatus.detail" class="update-detail">{{ updateStatus.detail }}</pre>
           </div>
         </div>
-        <OperatorTerminology v-else :labels="operatorLabels" @saved="applyOperatorLabels" />
         <div v-if="settingsMessage" class="notice" role="status">{{ settingsMessage }}</div>
       </section>
 
     </main>
   </div>
-  <div v-if="selected" class="modal-back" @click.self="closeModal"><div class="modal"><div class="modal-head"><div><div class="eyebrow">Register definition</div><h2>{{ selected.description || selected.key }}</h2><div class="muted">{{ selected.key }}</div></div><button type="button" class="close" aria-label="Close register definition" @click="closeModal"><X :size="18" :stroke-width="2" aria-hidden="true" /></button></div><div class="kv modal-grid"><div v-for="item in [['Documented address',selected.documented_address ?? selected.address],['Wire address',selected.wire_address],['Width',selected.width],['Function',selected.function_code],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div></div><div class="live"><div class="eyebrow">Live data preview</div><strong v-if="previewLoading">Reading…</strong><strong v-else>{{ livePreview?.value ?? '—' }} {{ livePreview?.unit || '' }}</strong><div class="muted">Raw: {{ JSON.stringify(livePreview?.raw) || '—' }}</div><div v-if="livePreview?.error" class="notice">{{ livePreview.error }}</div><button @click="openRegister(selected!)">Refresh live value</button></div><p class="notice">{{ selected.notes || 'Verify provisional mappings against the HMI before relying on this value.' }}</p></div></div>
+  <div v-if="selected" class="modal-back" @click.self="closeModal">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h2>{{ registerDisplayName(selected) }}</h2>
+          <div class="muted">{{ selected.key }}</div>
+        </div>
+        <button type="button" class="close" aria-label="Close register definition" @click="closeModal"><X :size="18" :stroke-width="2" aria-hidden="true" /></button>
+      </div>
+      <div class="card display-name-editor">
+        <label>Display name<input v-model="displayNameInput" type="text" maxlength="120" :disabled="displayNameSaving" :placeholder="selected.description || selected.key"></label>
+        <p class="muted">Used across the dashboard. The catalog description and register definition remain unchanged.</p>
+        <button type="button" @click="saveDisplayName" :disabled="displayNameSaving">{{ displayNameSaving ? 'Saving...' : 'Save display name' }}</button>
+        <p v-if="displayNameMessage" class="muted" role="status" aria-live="polite">{{ displayNameMessage }}</p>
+      </div>
+      <div class="kv modal-grid">
+        <div><small>Catalog description</small><strong>{{ selected.description || selected.key }}</strong></div>
+        <div v-for="item in [['Documented address',selected.documented_address ?? selected.address],['Wire address',selected.wire_address],['Width',selected.width],['Function',selected.function_code],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div>
+      </div>
+      <div class="live">
+        <div class="eyebrow">Live data preview</div>
+        <strong v-if="previewLoading">Reading...</strong>
+        <strong v-else>{{ livePreview?.value ?? '—' }} {{ livePreview?.unit || '' }}</strong>
+        <div class="muted">Raw: {{ JSON.stringify(livePreview?.raw) || '—' }}</div>
+        <div v-if="livePreview?.error" class="notice">{{ livePreview.error }}</div>
+        <button type="button" @click="refreshRegisterPreview(selected!)">Refresh live value</button>
+      </div>
+      <p class="notice">{{ selected.notes || 'Verify provisional mappings against the HMI before relying on this value.' }}</p>
+    </div>
+  </div>
 </template>
