@@ -1,12 +1,14 @@
 from contextlib import contextmanager
 import shutil
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 import uuid
 
 from sullairlink.collection.collector import COUNTER_FIELDS, LIVE_FIELDS, CollectorConfig, PollingCollector
 from sullairlink.registers.catalog import get_register
-from sullairlink.storage.database import SullairDatabase
+from sullairlink.storage.database import RegisterObservation, SullairDatabase
 
 
 class FakeResponse:
@@ -164,6 +166,87 @@ class CollectorTests(unittest.TestCase):
             )
 
             self.assertEqual(database.export_summary()['total'], 0)
+
+    def test_history_retention_runs_while_local_recording_is_disabled(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(directory / 'sullairlink.sqlite3')
+            collector = PollingCollector(
+                database,
+                config=CollectorConfig(
+                    history_interval_seconds=0,
+                    history_raw_days=1,
+                    history_retention_days=30,
+                ),
+            )
+            collector.prepare_storage()
+            now = datetime.now(timezone.utc)
+            for age_days in (10, 40):
+                captured = (now - timedelta(days=age_days)).isoformat().replace('+00:00', 'Z')
+                database.record_poll(
+                    compressor_id=collector.compressor_id,
+                    catalog_version=collector.catalog_version,
+                    poll_group='fast',
+                    source='test',
+                    connection_state='connected',
+                    observations=(
+                        RegisterObservation(
+                            register_key='package_discharge_pressure',
+                            decoded_numeric=100.0 + age_days,
+                            captured_at_utc=captured,
+                        ),
+                        RegisterObservation(
+                            register_key='state',
+                            decoded_json={'raw': age_days, 'label': f'state-{age_days}'},
+                            captured_at_utc=captured,
+                        ),
+                    ),
+                    started_at_utc=captured,
+                    finished_at_utc=captured,
+                )
+            collector.set_recording_enabled(False)
+            self.assertEqual(database.table_counts()['register_observations'], 4)
+            with database._connect() as connection:
+                protected_observation_id = int(connection.execute(
+                    "SELECT id FROM register_observations WHERE decoded_numeric=?",
+                    (140.0,),
+                ).fetchone()[0])
+            database.enqueue_export(
+                event_id='pending-old-observation',
+                compressor_id=collector.compressor_id,
+                observation_id=protected_observation_id,
+                payload={'value': 140.0},
+                captured_at_utc=(now - timedelta(days=40)).isoformat().replace('+00:00', 'Z'),
+            )
+
+            with patch('sullairlink.collection.collector.time.monotonic',
+                       side_effect=[7200.0, 7200.0, 7200.0, 10801.0, 10801.0, 10801.0]):
+                for _ in range(2):
+                    collector._record_and_update(
+                        poll_group='fast',
+                        started=now.isoformat().replace('+00:00', 'Z'),
+                        connected=True,
+                        poll_error=None,
+                        observations=(RegisterObservation(
+                            register_key='package_discharge_pressure',
+                            decoded_numeric=123.0,
+                        ),),
+                    )
+
+            counts = database.table_counts()
+            self.assertEqual(counts['register_observations'], 1)
+            self.assertEqual(counts['metric_rollups'], 1)
+            self.assertEqual(counts['discrete_state_events'], 1)
+            self.assertEqual(database.history_counts(
+                compressor_id=collector.compressor_id,
+            )['package_discharge_pressure'], 2)
+            self.assertEqual(database.export_summary()['pending'], 1)
+            events = database.discrete_history_events(
+                compressor_id=collector.compressor_id,
+                start_utc=(now - timedelta(days=30)).isoformat().replace('+00:00', 'Z'),
+                end_utc=(now + timedelta(days=1)).isoformat().replace('+00:00', 'Z'),
+            )
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]['new_value']['raw'], 10)
 
     def test_collector_failure_is_recorded_and_later_cycle_clears_it(self):
         collector = PollingCollector(SullairDatabase(Path('.tmp') / 'unused.sqlite3'))

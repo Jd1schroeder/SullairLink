@@ -615,8 +615,7 @@ class PollingCollector:
                 except Exception as exc:
                     with self._snapshot_lock:
                         self._snapshot["delivery_error"] = f"{type(exc).__name__}: {exc}"
-            if recording_enabled:
-                self._purge_history_if_due()
+        self._purge_history_if_due()
         self._purge_acknowledged_exports_if_due()
 
     def _history_is_due(self, *, poll_group: str, connected: bool) -> bool:

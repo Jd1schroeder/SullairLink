@@ -66,8 +66,10 @@ normal collection continues.
 
 The live dashboard includes a `Database logging` toggle. Turning it off keeps
 Modbus polling and configured remote export active but skips local poll-run
-and register-observation inserts. The setting is runtime-only and defaults to
-ON after a restart; existing history is never deleted.
+and register-observation inserts. Scheduled rollup and retention cleanup
+continues while recording is disabled; old data remains only through its
+configured retention window. The setting is runtime-only and defaults to ON
+after a restart.
 
 ## Collector usage
 

@@ -17,7 +17,7 @@ implementation before beginning work; code locations may move.
 | 2 | Trends bridge missing samples and outages | High | Complete |
 | 3 | Rollup trends hide extrema and imply point timestamps | High | Complete |
 | 4 | Structured fault/mode/state history is not retained long term | Medium-high | Complete |
-| 5 | Disabling local recording suspends history cleanup | Medium | Open |
+| 5 | Disabling local recording suspends history cleanup | Medium | Complete |
 | 6 | Retention cleanup is unbounded for large backlogs | Medium | Open |
 | 7 | Counter resets and rollovers are not identified | Medium | Open |
 | 8 | Timestamp strings are not normalized or validated | Low-medium | Open |
@@ -177,11 +177,10 @@ Full Python suite and frontend typecheck/build results are recorded at commit.
 ### 5. Disabling local recording suspends history cleanup
 
 **Priority:** Medium  
-**Status:** Open  
+**Status:** Complete
 **Evidence:** `src/sullairlink/collection/collector.py`
-(`_purge_history_if_due` is called inside the `recording_enabled` branch of
-`_record_and_update`). Acknowledged-outbox cleanup runs independently, but
-local history cleanup does not.
+(`_purge_history_if_due` now runs independently of the local
+`recording_enabled` branch in `_record_and_update`).
 
 **Impact:** Existing history can remain past its configured retention while
 local recording is disabled. Re-enabling recording may then trigger a larger
@@ -189,15 +188,22 @@ cleanup operation.
 
 **Acceptance criteria:**
 
-- [ ] Retention cleanup continues on its scheduled cadence while local
+- [x] Retention cleanup continues on its scheduled cadence while local
       recording is disabled.
-- [ ] Cleanup does not insert new observations or otherwise defeat the
+- [x] Cleanup does not insert new observations or otherwise defeat the
       recording toggle.
-- [ ] Tests seed expired history, disable recording, trigger the cleanup
+- [x] Tests seed expired history, disable recording, trigger the cleanup
       cadence, and verify expired rows are handled according to policy while
       no new history is recorded.
 
-**Completion evidence / notes:** _Add PR, commit, test, or deployment evidence._
+**Completion evidence:** The collector now checks the hourly history cleanup
+after each poll cycle regardless of whether local history recording is on;
+the purge method's monotonic-time guard keeps the database work hourly. Tests
+seed raw numeric readings and discrete state events both inside and outside
+total retention, then disable recording and exercise cleanup twice. The
+in-window reading is rolled up, expired rollups/events are removed, and no new
+poll observations are written. A pending export's linked raw observation
+remains protected. Full Python suite: 50 tests passed.
 
 ### 6. Retention cleanup is unbounded for large backlogs
 
