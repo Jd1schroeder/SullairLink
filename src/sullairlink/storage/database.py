@@ -111,6 +111,14 @@ def _timestamp_microseconds(value: str | None) -> int | None:
     return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
+def _require_lastrowid(row_id: int | None, *, entity: str) -> int:
+    """Return an inserted row id or fail with the operation that lacked one."""
+
+    if row_id is None:
+        raise RuntimeError(f"SQLite did not return the inserted {entity} row id")
+    return row_id
+
+
 def _counter_sample_value(
     observation: "RegisterObservation", *, width: int
 ) -> tuple[int | None, str | None]:
@@ -972,7 +980,7 @@ class SullairDatabase:
 
             success_count = sum(observation.status == "ok" for observation in observations)
             error_count = len(observations) - success_count
-            connection.execute(
+            poll_cursor = connection.execute(
                 """
                 INSERT INTO poll_runs (
                     compressor_id, catalog_version_id, started_at_utc,
@@ -994,7 +1002,7 @@ class SullairDatabase:
                     error_text,
                 ),
             )
-            poll_run_id = int(connection.execute("SELECT last_insert_rowid()").fetchone()[0])
+            poll_run_id = _require_lastrowid(poll_cursor.lastrowid, entity="poll run")
 
             for observation_index, observation in enumerate(observations):
                 raw_words = list(observation.raw_words)
@@ -1031,6 +1039,9 @@ class SullairDatabase:
                         observation.response_ms,
                     ),
                 )
+                observation_id = _require_lastrowid(
+                    observation_cursor.lastrowid, entity="register observation"
+                )
                 counter = counter_analysis.get(observation_index)
                 if counter is not None:
                     self._record_counter_events(
@@ -1038,7 +1049,7 @@ class SullairDatabase:
                         compressor_id=compressor_id,
                         poll_run_id=poll_run_id,
                         register_definition_id=int(counter["metadata"]["id"]),
-                        source_observation_id=int(observation_cursor.lastrowid),
+                        source_observation_id=observation_id,
                         captured_at_utc=captured_at,
                         observation=observation,
                         counter=counter,
@@ -1093,7 +1104,7 @@ class SullairDatabase:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        int(observation_cursor.lastrowid),
+                        observation_id,
                         compressor_id,
                         poll_run_id,
                         register_definition_id,
@@ -1453,7 +1464,10 @@ class SullairDatabase:
                  next_attempt_at if status == "failed" else None,
                  remote_record_id, event_id),
             )
-            if connection.execute("SELECT changes()").fetchone()[0] != 1:
+            changes = connection.execute("SELECT changes()").fetchone()
+            if changes is None:
+                raise RuntimeError("SQLite did not return the export update count")
+            if changes[0] != 1:
                 raise KeyError(f"Unknown export event: {event_id}")
             connection.commit()
 

@@ -8,10 +8,20 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 from sullairlink.registers.catalog import get_register
-from sullairlink.storage.database import RegisterObservation, SullairDatabase, normalize_utc_timestamp
+from sullairlink.storage.database import (
+    RegisterObservation,
+    SullairDatabase,
+    _require_lastrowid,
+    normalize_utc_timestamp,
+)
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_inserted_row_id_guard_handles_absent_and_present_ids(self):
+        with self.assertRaisesRegex(RuntimeError, "inserted test row id"):
+            _require_lastrowid(None, entity="test")
+        self.assertEqual(_require_lastrowid(42, entity="test"), 42)
+
     def test_timestamp_normalization_requires_offset_and_preserves_microseconds(self):
         self.assertEqual(
             normalize_utc_timestamp("2026-12-01T01:30:00.123456+01:30"),
