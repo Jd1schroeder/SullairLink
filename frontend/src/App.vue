@@ -10,9 +10,9 @@ import { useSoftwareUpdates } from './composables/useSoftwareUpdates'
 
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
-type View = 'overview' | 'alarms' | 'trends' | 'registers' | 'settings'
+type View = 'overview' | 'alarms' | 'trends' | 'events' | 'registers' | 'settings'
 type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'terminology' | 'delivery' | 'updates'
-const views: View[] = ['overview', 'alarms', 'trends', 'registers', 'settings']
+const views: View[] = ['overview', 'alarms', 'events', 'trends', 'registers', 'settings']
 const settingsSections: { key: SettingsSection; label: string }[] = [
   { key: 'equipment', label: 'Equipment' },
   { key: 'collection', label: 'Data collection' },
@@ -38,9 +38,12 @@ const historyDownsampled = ref(false)
 const historyGapThresholdSeconds = ref<number | null>(null)
 const counterHistoryEvents = ref<CounterHistoryEvent[]>([])
 const counterHistoryEventsTruncated = ref(false)
+// Discrete transitions load only on the Events page so they cannot hold up numeric charts.
 const discreteHistory = ref<DiscreteHistoryEvent[]>([])
 const discreteHistoryError = ref('')
 const discreteHistoryTruncated = ref(false)
+const discreteHistoryLoading = ref(false)
+const discreteHistoryRange = ref<{ start_utc: string; end_utc: string } | null>(null)
 const selected = ref<RegisterDefinition | null>(null)
 const livePreview = ref<Record<string, any> | null>(null)
 const loading = ref(false)
@@ -67,11 +70,14 @@ let metadataLoaded = false
 let refreshActive = false
 // Only the newest trend selection may update the page; older network responses can finish later.
 let historyRequestId = 0
+// Event-range requests have their own guard because that page loads independently of Trends.
+let discreteHistoryRequestId = 0
 
 const pageInfo: Record<View, [string, string]> = {
   overview: ['Overview', 'Live operating condition and recent activity'],
   alarms: ['Alarm summary', 'Active abnormal conditions and communication status'],
-  trends: ['Trends', 'Recorded SQLite history for selected metrics'],
+  trends: ['Trends', 'Recorded numeric history for selected metrics'],
+  events: ['Events', 'Recorded state, mode, and fault transitions'],
   registers: ['Register explorer', 'Catalog reference and pilot tracking scope'],
   settings: ['Settings', 'Equipment, data collection, display, alarms, labels, data export, and software updates'],
 }
@@ -143,8 +149,9 @@ const alarmItems = computed(() => [
 const trendDefinitions = computed(() => catalog.value.registers.filter((x) => (x.unit || x.metric) && (historyCounts.value[x.key] || 0) > 0))
 const trendKey = ref('')
 type TrendRange = '24h' | '7d' | '30d' | '90d' | '365d' | 'all'
-const trendRange = ref<TrendRange>('24h')
-const trendRanges: { key: TrendRange; label: string }[] = [
+// Both history pages use the same range choices, while each page loads its own data.
+const historyRangeKey = ref<TrendRange>('24h')
+const historyRanges: { key: TrendRange; label: string }[] = [
   { key: '24h', label: 'Last 24 hours' },
   { key: '7d', label: 'Last 7 days' },
   { key: '30d', label: 'Last 30 days' },
@@ -197,6 +204,8 @@ function setView(next: View, refreshVisibleUpdates = true) {
   view.value = next
   location.hash = next
   if (next === 'trends' && !history.value.length) loadHistory()
+  // Load transitions only when requested; the chart path stays independent of event history.
+  if (next === 'events') loadDiscreteHistory()
   if (refreshVisibleUpdates && updatePageWasVisible && next === 'settings' && updatePageVisible.value) void loadUpdateStatus()
 }
 function openSettingsSection(section: SettingsSection) {
@@ -236,7 +245,7 @@ function selectedHistoryRange() {
     all: retentionDays * 24 * 60 * 60 * 1000,
   }
   return {
-    start_utc: new Date(end - durationMs[trendRange.value]).toISOString(),
+    start_utc: new Date(end - durationMs[historyRangeKey.value]).toISOString(),
     end_utc: new Date(end).toISOString(),
   }
 }
@@ -317,6 +326,7 @@ async function refresh() {
     }
     if (!trendKey.value) trendKey.value = ['package_discharge_pressure', 'sump_pressure', 'package_current', 'package_power'].find((key) => trendDefinitions.value.some((x) => x.key === key)) || trendDefinitions.value[0]?.key || ''
     if (view.value === 'trends') await loadHistory()
+    if (view.value === 'events') await loadDiscreteHistory()
   } catch (error) { dataError.value = String(error) } finally { loading.value = false; refreshActive = false }
 }
 function formatCommitDate(value?: string) {
@@ -408,7 +418,6 @@ async function loadHistory() {
   const requestId = ++historyRequestId
   historyLoading.value = true
   historyError.value = ''
-  discreteHistoryError.value = ''
   const requestedRange = selectedHistoryRange()
   // Clear the prior metric/range immediately so its line cannot appear under the new heading.
   // Reset the summary fields too; they describe the observations below, not the request in flight.
@@ -420,52 +429,21 @@ async function loadHistory() {
   historyGapThresholdSeconds.value = null
   counterHistoryEvents.value = []
   counterHistoryEventsTruncated.value = false
-  discreteHistory.value = []
-  discreteHistoryTruncated.value = false
   try {
-    const query = new URLSearchParams({ start: requestedRange.start_utc, end: requestedRange.end_utc })
-    const historyRequest = trendKey.value
-      ? api<HistoryPayload>(`/api/history?${new URLSearchParams({ key: trendKey.value, start: requestedRange.start_utc, end: requestedRange.end_utc })}`)
-      : Promise.resolve(null)
-    // Numeric and discrete history are independent; one endpoint can still populate its own view
-    // when the other fails, so settle both requests instead of rejecting the whole trend page.
-    const [historyResult, discreteResult] = await Promise.allSettled([
-      historyRequest,
-      api<DiscreteHistoryPayload>(`/api/discrete-history?${query.toString()}`),
-    ])
+    if (!trendKey.value) return
+    const query = new URLSearchParams({ key: trendKey.value, start: requestedRange.start_utc, end: requestedRange.end_utc })
+    const result = await api<HistoryPayload>(`/api/history?${query.toString()}`)
     // A slower response for an earlier selection must never replace the currently requested data.
     if (requestId !== historyRequestId) return
-    if (historyResult.status === 'fulfilled' && historyResult.value) {
-      const result = historyResult.value
-      history.value = result.observations || []
-      historyError.value = result.error || ''
-      historyRange.value = result.range || requestedRange
-      historyResolutionSeconds.value = result.resolution_seconds ?? null
-      historyRepresentedSamples.value = result.represented_sample_count || 0
-      historyDownsampled.value = Boolean(result.downsampled)
-      historyGapThresholdSeconds.value = result.gap_threshold_seconds ?? null
-      counterHistoryEvents.value = result.counter_events || []
-      counterHistoryEventsTruncated.value = Boolean(result.counter_events_truncated)
-    } else if (historyResult.status === 'rejected') {
-      history.value = []
-      counterHistoryEvents.value = []
-      counterHistoryEventsTruncated.value = false
-      historyError.value = String(historyResult.reason)
-    } else {
-      history.value = []
-      counterHistoryEvents.value = []
-      counterHistoryEventsTruncated.value = false
-      historyError.value = ''
-    }
-    if (discreteResult.status === 'fulfilled') {
-      discreteHistory.value = discreteResult.value.events || []
-      discreteHistoryTruncated.value = Boolean(discreteResult.value.truncated)
-      discreteHistoryError.value = discreteResult.value.error || ''
-    } else {
-      discreteHistory.value = []
-      discreteHistoryTruncated.value = false
-      discreteHistoryError.value = String(discreteResult.reason)
-    }
+    history.value = result.observations || []
+    historyError.value = result.error || ''
+    historyRange.value = result.range || requestedRange
+    historyResolutionSeconds.value = result.resolution_seconds ?? null
+    historyRepresentedSamples.value = result.represented_sample_count || 0
+    historyDownsampled.value = Boolean(result.downsampled)
+    historyGapThresholdSeconds.value = result.gap_threshold_seconds ?? null
+    counterHistoryEvents.value = result.counter_events || []
+    counterHistoryEventsTruncated.value = Boolean(result.counter_events_truncated)
     historyRange.value = requestedRange
   } catch (error) {
     if (requestId !== historyRequestId) return
@@ -473,9 +451,6 @@ async function loadHistory() {
     counterHistoryEvents.value = []
     counterHistoryEventsTruncated.value = false
     historyError.value = String(error)
-    discreteHistory.value = []
-    discreteHistoryError.value = String(error)
-    discreteHistoryTruncated.value = false
     historyRange.value = requestedRange
     historyResolutionSeconds.value = null
     historyRepresentedSamples.value = 0
@@ -483,6 +458,31 @@ async function loadHistory() {
     historyGapThresholdSeconds.value = null
   } finally {
     if (requestId === historyRequestId) historyLoading.value = false
+  }
+}
+async function loadDiscreteHistory() {
+  // Keep the potentially larger transition query off the numeric chart's critical path.
+  const requestId = ++discreteHistoryRequestId
+  const requestedRange = selectedHistoryRange()
+  discreteHistoryLoading.value = true
+  discreteHistoryError.value = ''
+  discreteHistory.value = []
+  discreteHistoryTruncated.value = false
+  discreteHistoryRange.value = requestedRange
+  try {
+    const query = new URLSearchParams({ start: requestedRange.start_utc, end: requestedRange.end_utc })
+    const result = await api<DiscreteHistoryPayload>(`/api/discrete-history?${query.toString()}`)
+    if (requestId !== discreteHistoryRequestId) return
+    discreteHistory.value = result.events || []
+    discreteHistoryTruncated.value = Boolean(result.truncated)
+    discreteHistoryError.value = result.error || ''
+  } catch (error) {
+    if (requestId !== discreteHistoryRequestId) return
+    discreteHistory.value = []
+    discreteHistoryTruncated.value = false
+    discreteHistoryError.value = String(error)
+  } finally {
+    if (requestId === discreteHistoryRequestId) discreteHistoryLoading.value = false
   }
 }
 function formatDiscreteValue(value: Record<string, unknown> | null, status: string | null) {
@@ -536,7 +536,10 @@ function handleHashChange() {
   const next = requested as View
   if (views.includes(next)) {
     const updatePageWasVisible = updatePageVisible.value
+    const viewChanged = next !== view.value
     view.value = next
+    if (viewChanged && next === 'trends' && !history.value.length) void loadHistory()
+    if (viewChanged && next === 'events') void loadDiscreteHistory()
     if (updatePageWasVisible && next === 'settings' && updatePageVisible.value) void loadUpdateStatus()
   }
 }
@@ -620,7 +623,7 @@ onBeforeUnmount(() => {
       <section v-else-if="view === 'trends'">
         <div v-if="trendDefinitions.length" class="toolbar trend-toolbar">
           <label class="trend-select-label">Trend metric<select v-model="trendKey" @change="loadHistory"><option v-for="item in trendDefinitions" :key="item.key" :value="item.key">{{ item.description || item.key }}</option></select></label>
-          <label class="trend-select-label">Time range<select v-model="trendRange" @change="loadHistory"><option v-for="item in trendRanges" :key="item.key" :value="item.key">{{ item.label }}</option></select></label>
+          <label class="trend-select-label">Time range<select v-model="historyRangeKey" @change="loadHistory"><option v-for="item in historyRanges" :key="item.key" :value="item.key">{{ item.label }}</option></select></label>
           <button type="button" @click="loadHistory" :disabled="historyLoading">{{ historyLoading ? 'Loading history…' : 'Refresh history' }}</button>
           <span class="pill" aria-live="polite">{{ historyCounts[trendKey] || 0 }} available samples</span>
         </div>
@@ -644,12 +647,21 @@ onBeforeUnmount(() => {
           </section>
         </div>
         <div v-else class="card empty"><h2>No recorded trends</h2><p>Numeric history has not been recorded for any trend-capable register yet.</p></div>
+      </section>
+      <section v-else-if="view === 'events'">
+        <div class="toolbar trend-toolbar">
+          <label class="trend-select-label">Time range<select v-model="historyRangeKey" @change="loadDiscreteHistory"><option v-for="item in historyRanges" :key="item.key" :value="item.key">{{ item.label }}</option></select></label>
+          <button type="button" @click="loadDiscreteHistory" :disabled="discreteHistoryLoading">{{ discreteHistoryLoading ? 'Loading events...' : 'Refresh events' }}</button>
+          <span class="pill" aria-live="polite">{{ discreteHistory.length.toLocaleString() }} events</span>
+        </div>
+        <div v-if="discreteHistoryRange" class="muted">Requested: {{ formatTimestamp(discreteHistoryRange.start_utc) }} to {{ formatTimestamp(discreteHistoryRange.end_utc) }}</div>
         <section class="card discrete-history-card" aria-labelledby="discrete-history-heading">
           <div class="section-head">
-            <div><h2 id="discrete-history-heading">State, mode, and fault transitions</h2><p class="muted">Recorded changes and quality transitions in the selected time range. Discrete values are not averaged.</p></div>
+            <div><h2 id="discrete-history-heading">State, mode, and fault transitions</h2><p class="muted">Recorded changes and quality transitions. These records are historical context and do not imply an active alarm.</p></div>
             <span class="pill">{{ discreteHistory.length.toLocaleString() }} events</span>
           </div>
           <div v-if="discreteHistoryError" class="notice" role="alert">{{ discreteHistoryError }}</div>
+          <p v-else-if="discreteHistoryLoading" class="muted" role="status">Loading transition history...</p>
           <div v-else-if="discreteHistory.length" class="table-wrap">
             <table>
               <thead><tr><th>Time</th><th>Point</th><th>Previous → new value</th><th>Quality</th><th>Event</th><th>Decoder / catalog</th></tr></thead>
