@@ -28,7 +28,7 @@ from sullairlink.registers.catalog import (
 
 
 DEFAULT_DATABASE_PATH = Path("data") / "sullairlink.sqlite3"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def utc_now() -> str:
@@ -212,6 +212,7 @@ CREATE TABLE IF NOT EXISTS register_observations (
     error_code TEXT,
     error_text TEXT,
     response_ms INTEGER,
+    rollup_complete INTEGER NOT NULL DEFAULT 0 CHECK (rollup_complete IN (0, 1)),
     FOREIGN KEY (poll_run_id) REFERENCES poll_runs(id),
     FOREIGN KEY (compressor_id) REFERENCES compressors(id),
     FOREIGN KEY (register_definition_id) REFERENCES register_definitions(id)
@@ -379,6 +380,20 @@ class SullairDatabase:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_telemetry_outbox_retry "
                 "ON telemetry_outbox(status, next_attempt_at_utc, queued_at_utc)"
+            )
+            observation_columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(register_observations)")
+            }
+            if "rollup_complete" not in observation_columns:
+                connection.execute(
+                    "ALTER TABLE register_observations ADD COLUMN "
+                    "rollup_complete INTEGER NOT NULL DEFAULT 0 CHECK (rollup_complete IN (0, 1))"
+                )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_observations_rollup_pending "
+                "ON register_observations(compressor_id, captured_at_utc, id) "
+                "WHERE decoded_numeric IS NOT NULL AND rollup_complete=0"
             )
             connection.execute(
                 "INSERT INTO schema_metadata(key, value) VALUES(?, ?) "
@@ -966,85 +981,90 @@ class SullairDatabase:
         compressor_id: int,
         before_utc: str,
         bucket_seconds: int = 3600,
+        limit: int = 100,
     ) -> int:
-        """Aggregate older numeric observations into idempotent time buckets."""
+        """Roll up at most ``limit`` closed buckets, atomically with source markers.
+
+        A bucket is marked complete in the same transaction as its aggregate, so
+        a restart can safely resume without losing source data or double-counting.
+        """
 
         bucket_seconds = max(60, min(int(bucket_seconds), 86_400))
-        query = """
-            WITH numeric_observations AS (
-                SELECT
-                    o.compressor_id,
-                    o.register_definition_id,
-                    o.id,
-                    o.captured_at_utc,
-                    o.decoded_numeric,
-                    strftime(
-                        '%Y-%m-%dT%H:%M:%SZ',
-                        datetime(
-                            (CAST(strftime('%s', o.captured_at_utc) AS INTEGER) / ?) * ?,
-                            'unixepoch'
-                        )
-                    ) AS bucket_start_utc
-                FROM register_observations o
-                WHERE o.compressor_id=?
-                  AND o.captured_at_utc < ?
-                  AND o.decoded_numeric IS NOT NULL
-            ), ranked AS (
-                SELECT
-                    compressor_id,
-                    register_definition_id,
-                    bucket_start_utc,
-                    COUNT(*) OVER bucket AS sample_count,
-                    FIRST_VALUE(decoded_numeric) OVER first_bucket AS first_numeric,
-                    MIN(decoded_numeric) OVER bucket AS minimum_numeric,
-                    AVG(decoded_numeric) OVER bucket AS average_numeric,
-                    MAX(decoded_numeric) OVER bucket AS maximum_numeric,
-                    FIRST_VALUE(decoded_numeric) OVER last_bucket AS last_numeric,
-                    ROW_NUMBER() OVER first_bucket AS bucket_row
-                FROM numeric_observations
-                WINDOW
-                    bucket AS (
-                        PARTITION BY compressor_id, register_definition_id, bucket_start_utc
-                    ),
-                    first_bucket AS (
-                        PARTITION BY compressor_id, register_definition_id, bucket_start_utc
-                        ORDER BY captured_at_utc, id
-                        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-                    ),
-                    last_bucket AS (
-                        PARTITION BY compressor_id, register_definition_id, bucket_start_utc
-                        ORDER BY captured_at_utc DESC, id DESC
-                        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-                    )
-            )
-            INSERT INTO metric_rollups (
-                compressor_id, register_definition_id, bucket_start_utc,
-                bucket_seconds, sample_count, first_numeric, minimum_numeric,
-                average_numeric, maximum_numeric, last_numeric
-            )
-            SELECT
-                compressor_id, register_definition_id, bucket_start_utc,
-                ?, sample_count, first_numeric, minimum_numeric,
-                average_numeric, maximum_numeric, last_numeric
-            FROM ranked
-            WHERE bucket_row=1
-            ON CONFLICT(compressor_id, register_definition_id, bucket_start_utc, bucket_seconds)
-            DO UPDATE SET
-                sample_count=excluded.sample_count,
-                first_numeric=excluded.first_numeric,
-                minimum_numeric=excluded.minimum_numeric,
-                average_numeric=excluded.average_numeric,
-                maximum_numeric=excluded.maximum_numeric,
-                last_numeric=excluded.last_numeric
-        """
+        limit = max(1, min(int(limit), 1000))
+        candidate_scan_limit = min(100_000, max(limit * 500, limit))
+        bucket_expr = "strftime('%Y-%m-%dT%H:%M:%SZ', datetime((CAST(strftime('%s', captured_at_utc) AS INTEGER) / ?) * ?, 'unixepoch'))"
         with self._connect() as connection:
-            connection.execute(
-                query,
-                (bucket_seconds, bucket_seconds, compressor_id, before_utc, bucket_seconds),
-            )
-            changed = int(connection.execute("SELECT changes()").fetchone()[0])
+            candidates = connection.execute(
+                f"""WITH pending_candidates AS (
+                    SELECT register_definition_id, {bucket_expr} AS bucket_start_utc
+                    FROM register_observations
+                    WHERE compressor_id=? AND decoded_numeric IS NOT NULL
+                      AND rollup_complete=0 AND captured_at_utc < ?
+                      AND julianday({bucket_expr}) + (? / 86400.0) <= julianday(?)
+                      AND NOT EXISTS (
+                        SELECT 1 FROM metric_rollups r
+                        WHERE r.compressor_id=register_observations.compressor_id
+                          AND r.register_definition_id=register_observations.register_definition_id
+                          AND r.bucket_start_utc={bucket_expr}
+                          AND r.bucket_seconds=?
+                      )
+                    ORDER BY captured_at_utc,id LIMIT ?
+                )
+                SELECT register_definition_id,bucket_start_utc
+                FROM pending_candidates
+                GROUP BY register_definition_id,bucket_start_utc
+                ORDER BY bucket_start_utc,register_definition_id LIMIT ?""",
+                (bucket_seconds, bucket_seconds, compressor_id, before_utc,
+                 bucket_seconds, bucket_seconds, bucket_seconds, before_utc,
+                 bucket_seconds, bucket_seconds, bucket_seconds,
+                 candidate_scan_limit, limit),
+            ).fetchall()
+            for candidate in candidates:
+                register_id = int(candidate["register_definition_id"])
+                bucket_start = str(candidate["bucket_start_utc"])
+                stats = connection.execute(
+                    f"""SELECT COUNT(*) AS sample_count,
+                               (SELECT decoded_numeric FROM register_observations
+                                WHERE compressor_id=? AND register_definition_id=?
+                                  AND rollup_complete=0 AND decoded_numeric IS NOT NULL
+                                  AND {bucket_expr}=? ORDER BY captured_at_utc,id LIMIT 1) AS first_numeric,
+                               MIN(decoded_numeric) AS minimum_numeric,
+                               AVG(decoded_numeric) AS average_numeric,
+                               MAX(decoded_numeric) AS maximum_numeric,
+                               (SELECT decoded_numeric FROM register_observations
+                                WHERE compressor_id=? AND register_definition_id=?
+                                  AND rollup_complete=0 AND decoded_numeric IS NOT NULL
+                                  AND {bucket_expr}=? ORDER BY captured_at_utc DESC,id DESC LIMIT 1) AS last_numeric
+                        FROM register_observations
+                        WHERE compressor_id=? AND register_definition_id=?
+                          AND rollup_complete=0 AND decoded_numeric IS NOT NULL
+                          AND {bucket_expr}=? AND captured_at_utc < ?""",
+                    (compressor_id, register_id, bucket_seconds, bucket_seconds, bucket_start,
+                     compressor_id, register_id, bucket_seconds, bucket_seconds, bucket_start,
+                     compressor_id, register_id, bucket_seconds, bucket_seconds, bucket_start, before_utc),
+                ).fetchone()
+                if stats is None or int(stats["sample_count"]) == 0:
+                    continue
+                connection.execute(
+                    """INSERT INTO metric_rollups (
+                        compressor_id, register_definition_id, bucket_start_utc,
+                        bucket_seconds, sample_count, first_numeric, minimum_numeric,
+                        average_numeric, maximum_numeric, last_numeric
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (compressor_id, register_id, bucket_start, bucket_seconds,
+                     int(stats["sample_count"]), stats["first_numeric"], stats["minimum_numeric"],
+                     stats["average_numeric"], stats["maximum_numeric"], stats["last_numeric"]),
+                )
+                connection.execute(
+                    f"""UPDATE register_observations SET rollup_complete=1
+                        WHERE compressor_id=? AND register_definition_id=?
+                          AND rollup_complete=0 AND decoded_numeric IS NOT NULL
+                          AND {bucket_expr}=? AND captured_at_utc < ?""",
+                    (compressor_id, register_id, bucket_seconds, bucket_seconds,
+                     bucket_start, before_utc),
+                )
             connection.commit()
-        return changed
+        return len(candidates)
 
     def enqueue_export(
         self,
@@ -1287,6 +1307,16 @@ class SullairDatabase:
                     FROM register_observations o
                     WHERE o.compressor_id=?
                       AND o.decoded_numeric IS NOT NULL
+                      AND (o.rollup_complete=0 OR NOT EXISTS (
+                        SELECT 1 FROM metric_rollups r
+                        WHERE r.compressor_id=o.compressor_id
+                          AND r.register_definition_id=o.register_definition_id
+                          AND r.bucket_start_utc=strftime(
+                            '%Y-%m-%dT%H:%M:%SZ', datetime(
+                              (CAST(strftime('%s',o.captured_at_utc) AS INTEGER)/3600)*3600,
+                              'unixepoch'))
+                          AND r.bucket_seconds=3600
+                      ))
                     UNION ALL
                     SELECT
                         r.bucket_start_utc AS captured_at_utc,
@@ -1432,7 +1462,16 @@ class SullairDatabase:
                     o.unit, o.status, o.error_code, o.error_text,
                     o.response_ms
                 FROM register_observations o
-                WHERE o.compressor_id=?
+                WHERE o.compressor_id=? AND (o.rollup_complete=0 OR NOT EXISTS (
+                    SELECT 1 FROM metric_rollups r
+                    WHERE r.compressor_id=o.compressor_id
+                      AND r.register_definition_id=o.register_definition_id
+                      AND r.bucket_start_utc=strftime(
+                        '%Y-%m-%dT%H:%M:%SZ', datetime(
+                          (CAST(strftime('%s',o.captured_at_utc) AS INTEGER)/3600)*3600,
+                          'unixepoch'))
+                      AND r.bucket_seconds=3600
+                ))
                 UNION ALL
                 SELECT
                     NULL AS id, NULL AS poll_run_id, r.compressor_id,
@@ -1552,6 +1591,16 @@ class SullairDatabase:
                 FROM register_observations o
                 JOIN register_definitions d ON d.id=o.register_definition_id
                 WHERE o.compressor_id=? AND o.decoded_numeric IS NOT NULL
+                  AND (o.rollup_complete=0 OR NOT EXISTS (
+                    SELECT 1 FROM metric_rollups r
+                    WHERE r.compressor_id=o.compressor_id
+                      AND r.register_definition_id=o.register_definition_id
+                      AND r.bucket_start_utc=strftime(
+                        '%Y-%m-%dT%H:%M:%SZ', datetime(
+                          (CAST(strftime('%s',o.captured_at_utc) AS INTEGER)/3600)*3600,
+                          'unixepoch'))
+                      AND r.bucket_seconds=3600
+                  ))
                 GROUP BY d.register_key
                 UNION ALL
                 SELECT d.register_key, SUM(r.sample_count) AS sample_count
@@ -1604,41 +1653,49 @@ class SullairDatabase:
         compressor_id: int,
         before_utc: str,
         raw_before_utc: str | None = None,
+        limit: int = 5000,
     ) -> int:
-        """Delete raw history while retaining rollups through ``before_utc``."""
+        """Delete at most ``limit`` rows from each expired history table."""
 
         raw_cutoff = raw_before_utc or before_utc
+        limit = max(1, min(int(limit), 50_000))
 
         with self._connect() as connection:
             observation_cursor = connection.execute(
                 """
                 DELETE FROM register_observations
+                WHERE id IN (SELECT id FROM register_observations
                 WHERE compressor_id=? AND captured_at_utc < ?
+                  AND (decoded_numeric IS NULL OR rollup_complete=1 OR captured_at_utc < ?)
                   AND NOT EXISTS (
                       SELECT 1 FROM telemetry_outbox e
                       WHERE e.observation_id=register_observations.id
-                  )
+                  ) ORDER BY captured_at_utc,id LIMIT ?)
                 """,
-                (compressor_id, raw_cutoff),
+                (compressor_id, raw_cutoff, before_utc, limit),
             )
             rollup_cursor = connection.execute(
-                "DELETE FROM metric_rollups WHERE compressor_id=? AND bucket_start_utc < ?",
-                (compressor_id, before_utc),
+                """DELETE FROM metric_rollups WHERE id IN (
+                    SELECT id FROM metric_rollups WHERE compressor_id=? AND bucket_start_utc < ?
+                    ORDER BY bucket_start_utc,id LIMIT ?)""",
+                (compressor_id, before_utc, limit),
             )
             discrete_cursor = connection.execute(
-                "DELETE FROM discrete_state_events WHERE compressor_id=? AND captured_at_utc < ?",
-                (compressor_id, before_utc),
+                """DELETE FROM discrete_state_events WHERE id IN (
+                    SELECT id FROM discrete_state_events WHERE compressor_id=? AND captured_at_utc < ?
+                    ORDER BY captured_at_utc,id LIMIT ?)""",
+                (compressor_id, before_utc, limit),
             )
             poll_cursor = connection.execute(
                 """
                 DELETE FROM poll_runs
-                WHERE compressor_id=? AND finished_at_utc < ?
+                WHERE id IN (SELECT p.id FROM poll_runs p WHERE p.compressor_id=? AND p.finished_at_utc < ?
                   AND NOT EXISTS (
                       SELECT 1 FROM register_observations o
-                      WHERE o.poll_run_id=poll_runs.id
-                  )
+                      WHERE o.poll_run_id=p.id
+                  ) ORDER BY p.finished_at_utc,p.id LIMIT ?)
                 """,
-                (compressor_id, raw_cutoff),
+                (compressor_id, raw_cutoff, limit),
             )
             connection.commit()
             return sum(

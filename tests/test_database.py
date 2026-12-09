@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 import sqlite3
 import shutil
+import time
 import unittest
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -296,6 +297,117 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(database.history_counts(compressor_id=compressor_id)[
                 "package_discharge_pressure"
             ], 2)
+
+    def test_batched_rollups_resume_after_restart_and_purge_is_bounded(self):
+        with self.database_fixture() as directory:
+            database_path = Path(directory) / "sullairlink.sqlite3"
+            database = SullairDatabase(database_path)
+            database.initialize()
+            version = database.sync_catalog()
+            compressor_id = database.ensure_compressor()
+            base = datetime(2020, 1, 1, tzinfo=timezone.utc)
+            observations = tuple(
+                RegisterObservation(
+                    register_key="package_discharge_pressure",
+                    raw_words=(index % 1000,),
+                    decoded_numeric=float(index % 1000),
+                    captured_at_utc=(base + timedelta(hours=index // 1000, seconds=index % 1000)).isoformat().replace("+00:00", "Z"),
+                )
+                for index in range(20 * 1000)
+            )
+            database.record_poll(
+                compressor_id=compressor_id,
+                catalog_version=version,
+                poll_group="fast",
+                source="test",
+                connection_state="connected",
+                observations=observations,
+                started_at_utc="2020-01-01T00:00:00Z",
+                finished_at_utc="2020-01-01T20:00:00Z",
+            )
+
+            # Simulate failure during derived-data creation. The transaction
+            # must leave both source rows and completion markers untouched.
+            with database._connect() as connection:
+                connection.execute("""CREATE TRIGGER fail_rollup_insert
+                    BEFORE INSERT ON metric_rollups
+                    BEGIN SELECT RAISE(ABORT, 'simulated interruption'); END""")
+                connection.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                database.rollup_numeric_history_before(
+                    compressor_id=compressor_id,
+                    before_utc="2020-01-01T19:30:00Z",
+                    limit=3,
+                )
+            with database._connect() as connection:
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM register_observations WHERE rollup_complete=1"
+                ).fetchone()[0], 0)
+                connection.execute("DROP TRIGGER fail_rollup_insert")
+                connection.commit()
+
+            # A fresh repository instance simulates a process restart.
+            restarted = SullairDatabase(database_path)
+            restarted.initialize()
+            started = time.perf_counter()
+            total_buckets = 0
+            while True:
+                changed = restarted.rollup_numeric_history_before(
+                    compressor_id=compressor_id,
+                    before_utc="2020-01-01T19:30:00Z",
+                    limit=3,
+                )
+                self.assertLessEqual(changed, 3)
+                if changed == 0:
+                    break
+                total_buckets += changed
+            rollup_elapsed_seconds = time.perf_counter() - started
+            self.assertEqual(total_buckets, 19)
+            self.assertEqual(restarted.table_counts()["metric_rollups"], 19)
+            self.assertEqual(restarted.history_counts(compressor_id=compressor_id)[
+                "package_discharge_pressure"
+            ], 20_000)
+            self.assertEqual(restarted.rollup_numeric_history_before(
+                compressor_id=compressor_id,
+                before_utc="2020-01-01T19:30:00Z",
+                limit=3,
+            ), 0)
+            with restarted._connect() as connection:
+                rollup = connection.execute(
+                    "SELECT sample_count, minimum_numeric, maximum_numeric "
+                    "FROM metric_rollups ORDER BY bucket_start_utc LIMIT 1"
+                ).fetchone()
+            self.assertEqual(tuple(rollup), (1000, 0.0, 999.0))
+            with restarted._connect() as connection:
+                pending = connection.execute(
+                    "SELECT COUNT(*) FROM register_observations WHERE rollup_complete=0"
+                ).fetchone()[0]
+            self.assertEqual(pending, 1000)
+
+            first_purge = restarted.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2019-01-01T00:00:00Z",
+                raw_before_utc="2021-01-01T00:00:00Z",
+                limit=10,
+            )
+            self.assertLessEqual(first_purge, 40)
+            self.assertEqual(restarted.table_counts()["register_observations"], 19_990)
+            self.assertEqual(restarted.table_counts()["metric_rollups"], 19)
+            self.assertEqual(restarted.history_counts(compressor_id=compressor_id)[
+                "package_discharge_pressure"
+            ], 20_000)
+            second_purge = restarted.purge_history_before(
+                compressor_id=compressor_id,
+                before_utc="2019-01-01T00:00:00Z",
+                raw_before_utc="2021-01-01T00:00:00Z",
+                limit=10,
+            )
+            self.assertLessEqual(second_purge, 40)
+            self.assertEqual(restarted.table_counts()["register_observations"], 19_980)
+            self.assertEqual(restarted.history_counts(compressor_id=compressor_id)[
+                "package_discharge_pressure"
+            ], 20_000)
+            self.assertGreater(rollup_elapsed_seconds, 0)
 
     def test_discrete_state_transitions_persist_and_expire_at_total_retention(self):
         with self.database_fixture() as directory:

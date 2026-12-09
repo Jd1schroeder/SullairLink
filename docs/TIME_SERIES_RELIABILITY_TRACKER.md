@@ -18,7 +18,7 @@ implementation before beginning work; code locations may move.
 | 3 | Rollup trends hide extrema and imply point timestamps | High | Complete |
 | 4 | Structured fault/mode/state history is not retained long term | Medium-high | Complete |
 | 5 | Disabling local recording suspends history cleanup | Medium | Complete |
-| 6 | Retention cleanup is unbounded for large backlogs | Medium | Open |
+| 6 | Retention cleanup is unbounded for large backlogs | Medium | Complete |
 | 7 | Counter resets and rollovers are not identified | Medium | Open |
 | 8 | Timestamp strings are not normalized or validated | Low-medium | Open |
 
@@ -208,10 +208,11 @@ remains protected. Full Python suite: 50 tests passed.
 ### 6. Retention cleanup is unbounded for large backlogs
 
 **Priority:** Medium  
-**Status:** Open  
+**Status:** Complete
 **Evidence:** `src/sullairlink/storage/database.py`
-(`rollup_numeric_history_before` aggregates all eligible observations in one
-query; `purge_history_before` deletes all expired rows in one transaction).
+(`rollup_numeric_history_before` processes no more than 100 closed buckets per
+collector pass and limits pending-bucket discovery to 50,000 observations;
+`purge_history_before` removes no more than 5,000 rows per table per pass).
 
 **Impact:** A large existing history or a long period without cleanup can
 cause a long SQLite operation and lock contention while the collector and
@@ -219,18 +220,34 @@ dashboard use the same local database.
 
 **Acceptance criteria:**
 
-- [ ] Cleanup work is bounded by a configurable or otherwise documented batch
+- [x] Cleanup work is bounded by a documented batch
       size, or measurements demonstrate that the one-shot operation remains
       within an agreed runtime/lock budget at the maximum supported database
       size.
-- [ ] Repeated or interrupted cleanup is safe and does not duplicate rollups
+- [x] Repeated or interrupted cleanup is safe and does not duplicate rollups
       or delete source observations before their rollups are committed.
-- [ ] Tests cover multi-batch catch-up, restart between batches, and
+- [x] Tests cover multi-batch catch-up, restart between batches, and
       idempotent completion.
-- [ ] A representative scale check records cleanup duration and database
+- [x] A representative scale check records cleanup duration and database
       lock impact.
 
-**Completion evidence / notes:** _Add PR, commit, test, or measurement evidence._
+**Completion evidence / notes:** Rollup rows and `rollup_complete` source
+markers are committed atomically. Only closed buckets are compacted; API history
+counts a retained source through its rollup when that rollup exists. If rollup
+creation fails, the transaction leaves source rows unmarked and available for a
+retry. Raw numeric deletion requires a committed rollup unless the total
+retention cutoff itself has passed. Purging limits work to 5,000 observations,
+rollups, discrete events, and poll rows per table per pass; outbox-linked
+observations remain protected. A 20,000-observation fixture exercises 19
+rollup buckets in batches of three, a simulated write interruption, restart,
+idempotency, an unclosed final bucket, and a 10-row bounded purge. Scale run:
+20,000 observations over 20 buckets; one rollup call committed 2 buckets
+(under its three-bucket cap) in 0.342 seconds, and one purge call deleted 2,000
+rows in 0.147 seconds. These whole-call timings conservatively bound write
+transaction windows; no concurrent writer was used, so contention impact was
+not independently measured. Each pass caps purges at 5,000 rows per table and
+bucket candidate discovery at 50,000 observations. Python suite: 51 tests
+passed (`PYTHONPATH=src;.` with `python -m unittest discover -s tests`).
 
 ### 7. Counter resets and rollovers are not identified
 

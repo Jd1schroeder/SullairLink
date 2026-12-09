@@ -25,9 +25,17 @@ database, synchronizes the catalog, and samples the selected STS process and
 status points every 30 seconds by default. The seven controller counters are
 sampled every five minutes. Raw numeric observations are retained for 30 days
 by default, then compacted into hourly min/average/max/first/last rollups.
-Rollups remain available through the trend API until the configured retention
-window expires; the collector purges expired history once per hour. If the
-compressor is offline, the next due poll is recorded with
+The hourly cleanup pass rolls up at most 100 closed hourly register buckets
+and purges at most 5,000 rows from each history table. A backlog is resumed on
+the next hourly pass. Rollup rows and their raw-source completion markers commit
+in one SQLite transaction; the trend API then counts the rollup instead of those
+raw rows. Raw numeric observations are eligible for deletion only after their
+rollup is committed, or after the total history retention cutoff has passed.
+The newest incomplete hour remains raw until its bucket closes. Each purge
+transaction is bounded per table, so a large backlog is drained over repeated
+passes while undelivered outbox-linked observations remain protected. Rollups
+remain available through the trend API until the configured retention window
+expires. If the compressor is offline, the next due poll is recorded with
 `connection_state = 'offline'` so connection history remains visible.
 
 Trend requests accept a UTC start and end time. The dashboard offers 24-hour,

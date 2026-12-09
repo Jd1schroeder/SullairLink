@@ -72,6 +72,8 @@ COUNTER_FIELDS: list[Field] = [
 ]
 
 ACKNOWLEDGED_EXPORT_RETENTION_DAYS = 30
+HISTORY_ROLLUP_BUCKETS_PER_CLEANUP = 100
+HISTORY_PURGE_ROWS_PER_TABLE = 5000
 
 
 @dataclass(frozen=True, slots=True)
@@ -657,11 +659,13 @@ class PollingCollector:
             compressor_id=self.compressor_id or 0,
             before_utc=raw_cutoff,
             bucket_seconds=3600,
+            limit=HISTORY_ROLLUP_BUCKETS_PER_CLEANUP,
         )
         self.database.purge_history_before(
             compressor_id=self.compressor_id or 0,
             before_utc=cutoff,
             raw_before_utc=raw_cutoff,
+            limit=HISTORY_PURGE_ROWS_PER_TABLE,
         )
         self._last_retention_purge_at = now
 
