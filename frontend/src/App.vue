@@ -13,7 +13,9 @@ const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vu
 
 type View = 'overview' | 'alarms' | 'trends' | 'events' | 'sequence' | 'drive' | 'registers' | 'settings'
 type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'delivery' | 'updates'
-const views: View[] = ['overview', 'alarms', 'trends', 'events', 'sequence', 'drive', 'registers', 'settings']
+const primaryViews: View[] = ['overview', 'alarms', 'trends', 'events']
+const diagnosticViews: View[] = ['sequence', 'drive', 'registers']
+const views: View[] = [...primaryViews, ...diagnosticViews, 'settings']
 const settingsSections: { key: SettingsSection; label: string }[] = [
   { key: 'equipment', label: 'Equipment' },
   { key: 'collection', label: 'Data collection' },
@@ -145,11 +147,15 @@ const counterPollLabel = computed(() => {
   return `Last counter poll · ${formatTimestamp(poll.time)}`
 })
 const connected = computed(() => connectionStatus.value.className === 'ok')
+const showAlarmBanner = computed(() => alarmItems.value.length > 0 && alarmSettings.value.bannerEnabled)
 const contextPoints = computed(() => catalog.value.registers.filter((item) => item.pilot_display_group === 'context'))
 const faultPoint = computed(() => contextPoints.value.find((item) => item.pilot_dashboard_key === 'fault'))
 const faultValue = computed(() => snapshot.value.values?.[faultPoint.value?.pilot_dashboard_key || 'fault']?.value)
 const faultActive = computed(() => faultValue.value !== undefined && faultValue.value !== null && Number(faultValue.value) !== 0)
 const faultLabel = computed(() => faultActive.value ? `Fault code ${faultValue.value}` : 'No active fault')
+const overviewStatus = computed(() => faultActive.value
+  ? { label: 'Controller fault active', className: 'alarm' }
+  : connectionStatus.value)
 function warningRowsFor(register: RegisterDefinition | undefined, activeBits: number[]) {
   if (!register) return []
   const groupNumber = Number(register.key.slice(-1))
@@ -159,6 +165,7 @@ function warningRowsFor(register: RegisterDefinition | undefined, activeBits: nu
       bitIndex,
       warningNumber: definition?.warning_number ?? (groupNumber - 1) * 16 + bitIndex + 1,
       groupTag: register.tag || register.key,
+      registerKey: register.key,
       label: definition?.label || 'Unmapped warning bit',
     }
   })
@@ -177,16 +184,17 @@ const popupActiveWarnings = computed(() => {
   const activeBits = Array.isArray(decoded?.active_bits) ? decoded.active_bits as number[] : []
   return warningRowsFor(selected.value, activeBits)
 })
-const alarmItems = computed(() => [
-  ...(!connected.value && (processPollTime.value || liveReadError.value || snapshot.value.collector?.errors?.process_status) ? [{ severity: 'warning', title: connectionStatus.value.label, detail: liveReadError.value ? 'The dashboard could not refresh live controller data.' : snapshot.value.collector?.errors?.process_status ? snapshot.value.collector.errors.process_status : sampleAgeSeconds.value === null ? 'No live values can be confirmed from the controller.' : `Last process/status poll was ${sampleAgeSeconds.value} seconds ago.` }] : []),
-  ...(faultActive.value ? [{ severity: 'critical', title: 'Active controller fault', detail: `Fault code ${snapshot.value.values?.fault?.value}` }] : []),
+const alarmItems = computed<Array<{ severity: 'warning' | 'critical'; title: string; detail: string; registerKey?: string }>>(() => [
+  ...(!connected.value && (processPollTime.value || liveReadError.value || snapshot.value.collector?.errors?.process_status) ? [{ severity: 'warning' as const, title: connectionStatus.value.label, detail: liveReadError.value ? 'The dashboard could not refresh live controller data.' : snapshot.value.collector?.errors?.process_status ? snapshot.value.collector.errors.process_status : sampleAgeSeconds.value === null ? 'No live values can be confirmed from the controller.' : `Last process/status poll was ${sampleAgeSeconds.value} seconds ago.` }] : []),
+  ...(faultActive.value ? [{ severity: 'critical' as const, title: 'Active controller fault', detail: `Fault code ${snapshot.value.values?.fault?.value}` }] : []),
   ...activeControllerWarnings.value.map((warning) => ({
-    severity: 'warning',
+    severity: 'warning' as const,
     title: warning.label,
     detail: `${warning.groupTag} bit ${warning.bitIndex} (warning ${warning.warningNumber}) is active.`,
+    registerKey: warning.registerKey,
   })),
   ...(connected.value && snapshot.value.polls?.warnings?.error ? [{
-    severity: 'warning',
+    severity: 'warning' as const,
     title: 'Warning status unavailable',
     detail: snapshot.value.polls.warnings.error,
   }] : []),
@@ -257,6 +265,13 @@ function openSettingsSection(section: SettingsSection) {
   const updatePageWasVisible = updatePageVisible.value
   settingsSection.value = section
   setView('settings', section === 'updates' && updatePageWasVisible)
+}
+function openTrend(item: RegisterDefinition) {
+  const trendsAlreadyVisible = view.value === 'trends'
+  trendKey.value = item.key
+  historyRangeKey.value = '24h'
+  setView('trends')
+  if (trendsAlreadyVisible || history.value.length) void loadHistory()
 }
 function formatTimestamp(value: unknown) {
   if (typeof value !== 'string' || !value) return value ?? '—'
@@ -677,11 +692,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="shell">
-    <aside class="side"><div class="brand-lockup"><img class="brand-logo" :src="logoUrl" alt=""><div><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div></div></div><nav><a v-for="item in views" :key="item" :class="{ active: view === item }" :href="`#${item}`">{{ pageInfo[item][0] }}</a></nav><div class="side-foot"><small>Last sample</small><br><span>{{ formatTimestamp(snapshot.time || '') || 'No data yet' }}</span></div></aside>
+    <aside class="side"><div class="brand-lockup"><img class="brand-logo" :src="logoUrl" alt=""><div><div class="brand">SULLAIRLINK</div><div class="side-sub">Operations monitor</div></div></div><nav aria-label="Main navigation"><div class="nav-group"><span class="nav-heading">Monitor</span><a v-for="item in primaryViews" :key="item" :class="{ active: view === item }" :aria-current="view === item ? 'page' : undefined" :href="`#${item}`">{{ pageInfo[item][0] }}</a></div><div class="nav-group"><span class="nav-heading">Troubleshoot</span><a v-for="item in diagnosticViews" :key="item" :class="{ active: view === item }" :aria-current="view === item ? 'page' : undefined" :href="`#${item}`">{{ pageInfo[item][0] }}</a></div><div class="nav-group nav-utility"><a :class="{ active: view === 'settings' }" :aria-current="view === 'settings' ? 'page' : undefined" href="#settings">Settings</a></div></nav><div class="side-foot"><small>Last process/status sample</small><br><span>{{ formatTimestamp(processPollTime || '') || 'No data yet' }}</span><span class="side-sample-age">{{ sampleAgeSeconds === null ? 'Awaiting first sample' : `${sampleAgeSeconds}s old` }}</span></div></aside>
     <main class="main"><header class="top"><div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="top-actions"><span class="pill" :class="connectionStatus.className" role="status" aria-live="polite">{{ connectionStatus.label }}<template v-if="sampleAgeSeconds !== null && !liveReadError"> · {{ sampleAgeSeconds < 60 ? `${sampleAgeSeconds}s ago` : `${Math.floor(sampleAgeSeconds / 60)}m ago` }}</template></span><button type="button" @click="refresh" :disabled="loading" aria-label="Refresh dashboard data">{{ loading ? 'Refreshing…' : 'Refresh' }}</button></div></header>
       <div v-if="updateReloading" class="notice update-reload-notice" role="status" aria-live="polite">Update installed. Reloading the dashboard…</div>
       <div v-if="dataError" class="notice">{{ dataError }}</div>
-      <div v-if="alarmItems.length" class="alarm-banner" role="status"><div><strong>{{ alarmItems.length }} abnormal condition{{ alarmItems.length === 1 ? '' : 's' }}</strong><span>{{ alarmItems[0].title }} · {{ alarmItems[0].detail }}</span></div><button class="alarm-link" @click="setView('alarms')">Open alarm summary</button></div>
+      <div v-if="showAlarmBanner" class="alarm-banner" role="status"><div><strong>{{ alarmItems.length }} abnormal condition{{ alarmItems.length === 1 ? '' : 's' }}</strong><span>{{ alarmItems[0].title }} · {{ alarmItems[0].detail }}</span></div><button class="alarm-link" @click="setView('alarms')">Open alarm summary</button></div>
       <RegisterExplorer
         v-show="view === 'registers'"
         :registers="catalog.registers"
@@ -702,32 +717,34 @@ onBeforeUnmount(() => {
         :display-names="operatorLabels"
         :time-zone="displaySettings.timeZone"
       />
-      <section v-if="view === 'alarms'"><div class="card"><div class="section-head"><div><div class="eyebrow">Level 1 alarm summary</div><h2>Active abnormal conditions</h2></div><span class="pill" :class="alarmItems.length ? 'alarm' : 'ok'">{{ alarmItems.length ? `${alarmItems.length} active` : 'No active warnings, faults, or communication failures' }}</span></div><div v-if="alarmItems.length" class="alarm-list"><div v-for="item in alarmItems" :key="`${item.title}:${item.detail}`" class="alarm-row" :class="item.severity"><span class="alarm-symbol"><CircleAlert v-if="item.severity === 'critical'" :size="16" :stroke-width="2" aria-hidden="true" /><TriangleAlert v-else :size="16" :stroke-width="2" aria-hidden="true" /></span><div><strong>{{ item.title }}</strong><p>{{ item.detail }}</p><small>Review controller communication and the source register before taking action.</small></div></div></div><div v-else class="empty"><h3>Normal monitoring state</h3><p>No controller fault or communication failure is currently reported.</p></div></div></section>
+      <section v-if="view === 'alarms'"><div class="card"><div class="section-head"><div><div class="eyebrow">Current status</div><h2>Active abnormal conditions</h2></div><span class="pill" :class="alarmItems.length ? 'alarm' : 'ok'">{{ alarmItems.length ? `${alarmItems.length} active` : 'No active warnings, faults, or communication failures' }}</span></div><p class="muted alarm-summary-context">Current process/status sample: {{ processPollTime ? formatTimestamp(processPollTime) : 'not available' }} · {{ connectionStatus.label }}</p><div v-if="alarmItems.length" class="alarm-list"><div v-for="item in alarmItems" :key="`${item.title}:${item.detail}`" class="alarm-row" :class="item.severity"><span class="alarm-symbol"><CircleAlert v-if="item.severity === 'critical'" :size="16" :stroke-width="2" aria-hidden="true" /><TriangleAlert v-else :size="16" :stroke-width="2" aria-hidden="true" /></span><div class="alarm-row-content"><strong>{{ item.title }}</strong><p>{{ item.detail }}</p><small>Confirm the current controller and source reading before taking action.</small><button v-if="item.severity === 'critical'" type="button" class="alarm-source-link" @click="setView('events')">Review fault transitions</button><button v-else-if="item.registerKey" type="button" class="alarm-source-link" @click="openRegister(catalog.registers.find((register) => register.key === item.registerKey)!)">Open source register</button></div></div></div><div v-else class="empty"><h3>Normal monitoring state</h3><p>No controller fault or communication failure is currently reported.</p></div></div></section>
       <section v-if="view === 'overview'">
-        <div class="card status-card">
+        <div class="card status-card" :class="`status-${overviewStatus.className}`">
           <div class="section-head">
             <div>
-              <div class="eyebrow">Compressor identity</div>
+              <div class="eyebrow">Current operating picture</div>
               <h2>{{ settings.connection.compressor_name || 'Not set' }}</h2>
               <div class="muted">{{ settings.connection.compressor_model || 'Model not entered' }} | Serial {{ settings.connection.compressor_serial_number || 'Not entered' }} | STS profile</div>
             </div>
+            <div class="overview-state" :class="overviewStatus.className"><span class="state-mark" aria-hidden="true"></span><div><strong>{{ overviewStatus.label }}</strong><small>{{ faultActive ? faultLabel : `Process/status sample ${sampleAgeSeconds === null ? 'not available' : `${sampleAgeSeconds}s old`}` }}</small></div></div>
           </div>
-          <div class="muted">Last process/status poll: {{ processPollTime ? formatTimestamp(processPollTime) : 'Waiting for first poll' }}</div>
+          <div class="muted">Last process/status poll: {{ processPollTime ? formatTimestamp(processPollTime) : 'Waiting for first poll' }} · Live values refresh automatically.</div>
         </div>
         <div class="context-strip">
           <div v-for="item in contextPoints" :key="item.key"><span class="context-label">{{ registerDisplayName(item) }}</span><strong :class="{ 'alarm-text': item.pilot_dashboard_key === 'fault' && faultActive }">{{ contextValue(item) }}</strong></div>
         </div>
-        <h2>Tracked process and status points</h2>
+        <div class="section-title-row"><div><h2>Process readings</h2><p class="muted">Select a reading to open its 24-hour history.</p></div><span class="pill" :class="connectionStatus.className">{{ connectionStatus.label }}</span></div>
         <div class="grid metrics">
-          <div v-for="item in liveMetrics" :key="item.key" class="card">
+          <button v-for="item in liveMetrics" :key="item.key" type="button" class="card metric-card" :aria-label="`${registerDisplayName(item)}: ${value(item.pilot_dashboard_key || item.key)}. Open 24-hour trend`" @click="openTrend(item)">
             <div class="metric-label">{{ registerDisplayName(item) }}</div>
             <div class="metric-value">{{ value(item.pilot_dashboard_key || item.key) }}</div>
-          </div>
+            <small class="metric-action">Open 24-hour trend <span aria-hidden="true">→</span></small>
+          </button>
         </div>
         <div class="grid cols overview-secondary-grid">
           <div class="card list">
             <h2>Tracked usage counters</h2><p class="muted" role="status">{{ counterPollLabel }}</p>
-            <div v-for="item in operationCounters" :key="item.key" class="row"><span>{{ registerDisplayName(item) }}</span><strong>{{ counter(item.pilot_dashboard_key || item.key) }}</strong></div>
+            <button v-for="item in operationCounters" :key="item.key" type="button" class="row counter-row" :aria-label="`${registerDisplayName(item)}: ${counter(item.pilot_dashboard_key || item.key)}. Open trend`" @click="openTrend(item)"><span>{{ registerDisplayName(item) }}</span><strong>{{ counter(item.pilot_dashboard_key || item.key) }}</strong></button>
           </div>
           <div class="card">
             <div class="section-head"><h2>Telemetry export</h2><span class="pill" :class="deliveryState.className">{{ deliveryState.label }}</span></div>
@@ -889,8 +906,7 @@ onBeforeUnmount(() => {
 
         <div v-else-if="settingsSection === 'alarms'" class="settings-grid">
           <div class="card">
-            <h2>Alarm behavior</h2><p class="muted">Alarm presentation preferences are local to this browser.</p>
-            <div class="form-grid"><label>Communication-failure delay (seconds)<input v-model.number="alarmSettings.communicationDelaySeconds" type="number" min="0" max="300"></label></div>
+            <h2>Alarm presentation</h2><p class="muted">Alarm conditions come from controller fault/status registers and collection quality. Their meaning is not user-configurable. This preference only controls the persistent banner; the alarm summary and connection status remain available.</p>
             <label class="switch inline-toggle"><span>Show abnormal-condition banner</span><input type="checkbox" role="switch" v-model="alarmSettings.bannerEnabled"></label>
             <button @click="saveAlarmSettings">Save alarm preferences</button>
           </div>

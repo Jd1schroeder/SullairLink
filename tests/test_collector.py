@@ -119,6 +119,7 @@ class CollectorTests(unittest.TestCase):
 
             self.assertEqual(FullBatchModbusClient.calls, [
                 (53002, 48, 1),
+                (50005, 8, 1),
             ])
 
     def test_counter_poll_does_not_replace_process_status_health(self):
