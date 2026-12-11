@@ -213,7 +213,6 @@ def controller_clock_payload():
         'clock_millisecond', 'clock_second', 'clock_minute', 'clock_hour',
         'clock_day', 'clock_month', 'clock_year',
     )
-    verified_fields = {'clock_second', 'clock_minute', 'clock_day', 'clock_month'}
     definitions = [get_register(key) for key in field_keys]
     first = definitions[0]
     if (
@@ -226,14 +225,8 @@ def controller_clock_payload():
 
     output = {
         'connected': False,
-        'fields': {},
-        'verified_fields': sorted(verified_fields),
-        'inferred_fields': [key for key in field_keys if key not in verified_fields],
         'controller_time': None,
         'captured_at_utc': None,
-        'pi_time_local': None,
-        'pi_timezone': None,
-        'wall_clock_difference_seconds': None,
     }
     with read_lock:
         client = ModbusTcpClient(
@@ -257,17 +250,10 @@ def controller_clock_payload():
                 return output
 
             values = {item.key: int(raw) for item, raw in zip(definitions, response.registers)}
-            pi_time = datetime.now().astimezone()
             captured_at = datetime.now(timezone.utc)
             output.update({
                 'connected': True,
-                'fields': {
-                    key: {'value': value, 'verified': key in verified_fields}
-                    for key, value in values.items()
-                },
                 'captured_at_utc': captured_at.isoformat(timespec='seconds'),
-                'pi_time_local': pi_time.isoformat(timespec='seconds'),
-                'pi_timezone': pi_time.tzname() or 'local time',
             })
 
             year = values['clock_year']
@@ -284,11 +270,7 @@ def controller_clock_payload():
                 except ValueError:
                     output['error'] = 'Clock fields do not form a valid date and time.'
                 else:
-                    pi_wall_time = pi_time.replace(tzinfo=None)
                     output['controller_time'] = controller_time.isoformat(sep=' ')
-                    output['wall_clock_difference_seconds'] = int(
-                        (controller_time - pi_wall_time).total_seconds()
-                    )
             return output
         except Exception as exc:
             output['error'] = f'{type(exc).__name__}: {exc}'

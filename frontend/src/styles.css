@@ -97,6 +97,8 @@ button:disabled {
 }
 .side {
   position: relative;
+  display: flex;
+  flex-direction: column;
   height: 100%;
   overflow: hidden;
   padding: 24px 16px;
@@ -130,7 +132,11 @@ button:disabled {
 }
 .side nav {
   display: grid;
+  flex: 1 1 auto;
   gap: var(--space-1);
+  min-height: 0;
+  overflow-y: auto;
+  align-content: start;
 }
 .nav-group {
   display: grid;
@@ -170,13 +176,43 @@ button:disabled {
   color: var(--text);
 }
 .side-foot {
-  position: fixed;
-  bottom: 18px;
-  width: 195px;
+  flex: 0 0 auto;
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  margin-top: auto;
+  padding-top: 12px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.5;
 }
+.side-clock {
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.side-clock > small,
+.side-clock > span { display: block; }
+.side-clock > strong {
+  display: block;
+  margin: 3px 0 0;
+  color: var(--text);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.side-clock > span {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.side-clock-note { margin-top: 6px; }
+.side-clock-age { margin-top: 2px; font-variant-numeric: tabular-nums; }
+.side-sample {
+  padding: 10px 12px 0;
+  border-top: 1px solid var(--line);
+}
+.side-sample > span { display: block; }
 .side-sample-age {
   display: block;
   margin-top: 3px;
@@ -258,75 +294,6 @@ button:disabled {
   background: var(--panel);
   border-left: 5px solid var(--cyan);
 }
-.controller-clock-panel {
-  margin-top: 14px;
-  padding: 12px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-subtle);
-}
-.controller-clock-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.controller-clock-heading h3 {
-  margin: 0;
-  font-size: 14px;
-}
-.controller-clock-heading p {
-  margin: 3px 0 0;
-  font-size: 12px;
-}
-.controller-clock-heading button {
-  flex: 0 0 auto;
-}
-.controller-clock-values {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 8px;
-  margin-top: 12px;
-}
-.controller-clock-values > div {
-  min-width: 0;
-  padding: 9px 10px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-}
-.controller-clock-values small,
-.controller-clock-values strong {
-  display: block;
-}
-.controller-clock-values small {
-  margin-bottom: 4px;
-  color: var(--muted);
-}
-.controller-clock-values strong {
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-.controller-clock-note,
-.controller-clock-error {
-  margin: 9px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-.controller-clock-error { color: var(--amber); }
-.controller-clock-raw { margin-top: 9px; font-size: 12px; }
-.controller-clock-raw summary { cursor: pointer; color: var(--text); font-weight: 600; }
-.controller-clock-registers {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-.controller-clock-registers span {
-  padding: 5px 7px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  font-variant-numeric: tabular-nums;
-}
-.controller-clock-registers small { display: block; color: var(--muted); }
 .section-title-row {
   display: flex;
   align-items: end;
@@ -853,6 +820,7 @@ pre {
     overflow: visible;
   }
   .side {
+    display: block;
     height: auto;
     overflow: visible;
     border-right: 0;
@@ -860,10 +828,20 @@ pre {
     padding: 14px;
   }
   .side-foot {
-    display: none;
+    position: static;
+    display: flex;
+    align-items: stretch;
+    gap: 10px;
+    width: 100%;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
   }
+  .side-clock { flex: 1 1 130px; }
+  .side-sample { flex: 1 1 170px; padding: 8px 4px; border-top: 0; }
   .side nav {
     display: flex;
+    overflow-y: hidden;
     overflow: auto;
     align-items: flex-start;
   }
