@@ -13,6 +13,17 @@ const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vu
 
 type View = 'overview' | 'alarms' | 'trends' | 'events' | 'sequence' | 'drive' | 'registers' | 'settings'
 type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'delivery' | 'updates'
+type ControllerClockPayload = {
+  connected?: boolean
+  fields?: Record<string, { value: number; verified: boolean }>
+  controller_time?: string | null
+  captured_at_utc?: string | null
+  pi_time_local?: string | null
+  pi_timezone?: string | null
+  wall_clock_difference_seconds?: number | null
+  inferred_fields?: string[]
+  error?: string
+}
 const primaryViews: View[] = ['overview', 'alarms', 'trends', 'events']
 const diagnosticViews: View[] = ['sequence', 'drive', 'registers']
 const views: View[] = [...primaryViews, ...diagnosticViews, 'settings']
@@ -70,6 +81,9 @@ const displayNameInput = ref('')
 const displayNameEditing = ref(false)
 const displayNameSaving = ref(false)
 const displayNameMessage = ref('')
+const controllerClock = ref<ControllerClockPayload | null>(null)
+const controllerClockLoading = ref(false)
+const controllerClockError = ref('')
 let liveTimer: number | undefined
 let liveRequestActive = false
 const LIVE_REFRESH_MS = 5000
@@ -290,6 +304,37 @@ function formatDuration(seconds: number) {
   if (seconds < 3600) return `${Math.round(seconds / 60)}m`
   if (seconds < 86400) return `${Math.round(seconds / 3600)}h`
   return `${Math.round(seconds / 86400)}d`
+}
+function formatPiLocalTime(value?: string | null) {
+  if (!value) return 'Not available'
+  return value.replace('T', ' ')
+}
+function formatClockDifference(seconds?: number | null) {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return 'Not available'
+  const absolute = Math.abs(Math.trunc(seconds))
+  const sign = seconds < 0 ? 'behind' : seconds > 0 ? 'ahead' : 'matches'
+  if (seconds === 0) return 'Matches the Pi clock'
+  const hours = Math.floor(absolute / 3600)
+  const minutes = Math.floor((absolute % 3600) / 60)
+  const remainder = absolute % 60
+  const parts = [hours ? `${hours}h` : '', minutes ? `${minutes}m` : '', `${remainder}s`].filter(Boolean)
+  return `${parts.join(' ')} ${sign}`
+}
+async function readControllerClock() {
+  if (controllerClockLoading.value) return
+  controllerClockLoading.value = true
+  controllerClockError.value = ''
+  try {
+    controllerClock.value = await api<ControllerClockPayload>('/api/controller-clock')
+    if (!controllerClock.value.connected || controllerClock.value.error) {
+      controllerClockError.value = controllerClock.value.error || 'Controller clock is unavailable.'
+    }
+  } catch (error) {
+    controllerClockError.value = `Could not read the controller clock: ${String(error)}`
+    controllerClock.value = null
+  } finally {
+    controllerClockLoading.value = false
+  }
 }
 function selectedHistoryRange() {
   const end = Date.now()
@@ -726,6 +771,21 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="muted">Last process/status poll: {{ processPollTime ? formatTimestamp(processPollTime) : 'Waiting for first poll' }} · Live values refresh automatically.</div>
+          <div class="controller-clock-panel">
+            <div class="controller-clock-heading">
+              <div><h3>Controller clock check</h3><p class="muted">One-time read · not added to scheduled telemetry or history</p></div>
+              <button type="button" :disabled="controllerClockLoading" @click="readControllerClock">{{ controllerClockLoading ? 'Reading clock…' : controllerClock?.captured_at_utc ? 'Read again' : 'Read controller clock' }}</button>
+            </div>
+            <p v-if="controllerClockError" class="controller-clock-error" role="status">{{ controllerClockError }}</p>
+            <div v-if="controllerClock?.connected" class="controller-clock-values">
+              <div><small>Controller clock estimate · timezone not reported</small><strong>{{ controllerClock.controller_time || 'Date/time could not be assembled' }}</strong></div>
+              <div><small>Pi time at read · {{ controllerClock.pi_timezone || 'local time' }}</small><strong>{{ formatPiLocalTime(controllerClock.pi_time_local) }}</strong></div>
+              <div><small>Wall-clock difference · same timezone assumed</small><strong>{{ formatClockDifference(controllerClock.wall_clock_difference_seconds) }}</strong></div>
+              <div><small>Read completed</small><strong>{{ controllerClock.captured_at_utc ? formatTimestamp(controllerClock.captured_at_utc) : 'Time unavailable' }}</strong></div>
+            </div>
+            <p class="controller-clock-note">Provisional mapping: hour, year, and milliseconds have not been field-verified. Confirm the controller time before relying on the comparison.</p>
+            <details v-if="controllerClock?.fields" class="controller-clock-raw"><summary>Clock register values</summary><div class="controller-clock-registers"><span v-for="(field, key) in controllerClock.fields" :key="key"><strong>{{ String(key).replace('clock_', '') }}</strong> {{ field.value }}<small>{{ field.verified ? 'field checked' : 'inferred address' }}</small></span></div></details>
+          </div>
         </div>
         <div class="context-strip">
           <div v-for="item in contextPoints" :key="item.key"><span class="context-label">{{ registerDisplayName(item) }}</span><strong :class="{ 'alarm-text': item.pilot_dashboard_key === 'fault' && faultActive }">{{ contextValue(item) }}</strong></div>

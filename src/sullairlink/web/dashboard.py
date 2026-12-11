@@ -206,6 +206,97 @@ def register_preview_payload(identifier):
             client.close()
 
 
+def controller_clock_payload():
+    """Read the STS real-time clock block once without recording telemetry."""
+
+    field_keys = (
+        'clock_millisecond', 'clock_second', 'clock_minute', 'clock_hour',
+        'clock_day', 'clock_month', 'clock_year',
+    )
+    verified_fields = {'clock_second', 'clock_minute', 'clock_day', 'clock_month'}
+    definitions = [get_register(key) for key in field_keys]
+    first = definitions[0]
+    if (
+        first.function_code != 3
+        or any(item.function_code != 3 or item.width != 1 for item in definitions)
+        or [item.wire_address for item in definitions]
+        != list(range(first.wire_address, first.wire_address + len(definitions)))
+    ):
+        return {'connected': False, 'error': 'Clock register block is not a validated contiguous read.'}
+
+    output = {
+        'connected': False,
+        'fields': {},
+        'verified_fields': sorted(verified_fields),
+        'inferred_fields': [key for key in field_keys if key not in verified_fields],
+        'controller_time': None,
+        'captured_at_utc': None,
+        'pi_time_local': None,
+        'pi_timezone': None,
+        'wall_clock_difference_seconds': None,
+    }
+    with read_lock:
+        client = ModbusTcpClient(
+            host=CONFIG.compressor_ip,
+            port=CONFIG.modbus_port,
+            timeout=2,
+            retries=0,
+        )
+        try:
+            if not client.connect():
+                output['error'] = 'TCP connection failed'
+                return output
+            response = client.read_holding_registers(
+                address=first.wire_address,
+                count=len(definitions),
+                device_id=CONFIG.device_id,
+            )
+            if response.isError() or len(response.registers) != len(definitions):
+                output['connected'] = True
+                output['error'] = 'Clock register read returned an error or short response.'
+                return output
+
+            values = {item.key: int(raw) for item, raw in zip(definitions, response.registers)}
+            pi_time = datetime.now().astimezone()
+            captured_at = datetime.now(timezone.utc)
+            output.update({
+                'connected': True,
+                'fields': {
+                    key: {'value': value, 'verified': key in verified_fields}
+                    for key, value in values.items()
+                },
+                'captured_at_utc': captured_at.isoformat(timespec='seconds'),
+                'pi_time_local': pi_time.isoformat(timespec='seconds'),
+                'pi_timezone': pi_time.tzname() or 'local time',
+            })
+
+            year = values['clock_year']
+            month = values['clock_month']
+            day = values['clock_day']
+            hour = values['clock_hour']
+            minute = values['clock_minute']
+            second = values['clock_second']
+            if not 1980 <= year <= 2100:
+                output['error'] = 'Clock year is outside the supported range (1980–2100).'
+            else:
+                try:
+                    controller_time = datetime(year, month, day, hour, minute, second)
+                except ValueError:
+                    output['error'] = 'Clock fields do not form a valid date and time.'
+                else:
+                    pi_wall_time = pi_time.replace(tzinfo=None)
+                    output['controller_time'] = controller_time.isoformat(sep=' ')
+                    output['wall_clock_difference_seconds'] = int(
+                        (controller_time - pi_wall_time).total_seconds()
+                    )
+            return output
+        except Exception as exc:
+            output['error'] = f'{type(exc).__name__}: {exc}'
+            return output
+        finally:
+            client.close()
+
+
 def drive_diagnostics_payload():
     """Read the scan-derived VSD points once for the Drive diagnostics page.
 
@@ -537,9 +628,10 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         ))
         end_utc = normalize_utc_timestamp(end)
 
-    if start_utc is not None and end_utc is not None:
-        start_utc = normalize_utc_timestamp(start_utc, field_name='start_utc')
-        end_utc = normalize_utc_timestamp(end_utc, field_name='end_utc')
+    if start_utc is None or end_utc is None:
+        raise ValueError('Both start_utc and end_utc are required for history')
+    range_start_utc: str = normalize_utc_timestamp(start_utc, field_name='start_utc')
+    range_end_utc: str = normalize_utc_timestamp(end_utc, field_name='end_utc')
     if COLLECTOR.compressor_id is None:
         return {'register_key': register_key, 'observations': [],
                 'error': 'Collector has not initialized a compressor record'}
@@ -547,8 +639,8 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         compressor_id=COLLECTOR.compressor_id,
         register_key=register_key or None,
         limit=2000,
-        start_utc=start_utc,
-        end_utc=end_utc,
+        start_utc=range_start_utc,
+        end_utc=range_end_utc,
     )
     collection_settings = COLLECTOR.collection_settings()
     counter_keys = {
@@ -570,8 +662,8 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         DATABASE.history_offline_intervals(
             compressor_id=COLLECTOR.compressor_id,
             register_key=register_key,
-            start_utc=start_utc,
-            end_utc=end_utc,
+            start_utc=range_start_utc,
+            end_utc=range_end_utc,
         )
         if register_key else []
     )
@@ -579,8 +671,8 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         DATABASE.counter_history_events(
             compressor_id=COLLECTOR.compressor_id,
             register_key=register_key,
-            start_utc=start_utc,
-            end_utc=end_utc,
+            start_utc=range_start_utc,
+            end_utc=range_end_utc,
         )
         if register_key else []
     )
@@ -599,7 +691,7 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
     return {
         'register_key': register_key,
         'observations': chart_observations,
-        'range': {'start_utc': start_utc, 'end_utc': end_utc},
+        'range': {'start_utc': range_start_utc, 'end_utc': range_end_utc},
         'point_count': len(chart_observations),
         'represented_sample_count': represented_sample_count,
         'resolution_seconds': resolution_seconds,
@@ -892,6 +984,9 @@ class Handler(BaseHTTPRequestHandler):
                 payload, content_type = asset
             elif path == '/api/read':
                 payload = json.dumps(read_compressor()).encode('utf-8')
+                content_type = 'application/json; charset=utf-8'
+            elif path == '/api/controller-clock':
+                payload = json.dumps(controller_clock_payload()).encode('utf-8')
                 content_type = 'application/json; charset=utf-8'
             elif path == '/api/registers':
                 payload = json.dumps(register_library_payload()).encode('utf-8')
