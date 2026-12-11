@@ -258,39 +258,6 @@ button:disabled {
   background: var(--panel);
   border-left: 5px solid var(--cyan);
 }
-.status-card.status-offline { border-left-color: var(--amber); }
-.status-card.status-alarm { border-left-color: var(--red); }
-.overview-state {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 190px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-success);
-  border-radius: 4px;
-  background: var(--surface-success);
-  color: var(--green);
-}
-.overview-state.offline {
-  border-color: var(--border-warning);
-  background: var(--surface-warning);
-  color: var(--amber);
-}
-.overview-state.alarm {
-  border-color: var(--border-alarm);
-  background: var(--surface-alarm);
-  color: var(--red);
-}
-.overview-state strong,
-.overview-state small { display: block; }
-.overview-state small { margin-top: 3px; color: var(--muted); }
-.state-mark {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 auto;
-  border: 2px solid currentColor;
-  border-radius: 50%;
-}
 .section-title-row {
   display: flex;
   align-items: end;
@@ -854,7 +821,6 @@ pre {
   .cols {
     grid-template-columns: 1fr;
   }
-  .overview-state { margin-top: 12px; }
   .section-title-row { align-items: flex-start; flex-direction: column; }
 }
 .trend-chart {
