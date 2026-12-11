@@ -1,9 +1,11 @@
 # Remote Data Delivery
 
-SullairLink can record local SQLite history and queue completed poll batches
-for export to a remote HTTP API. The exporter is disabled by default and does
-not issue any Modbus writes. Turning local history recording off does not
-disable configured remote export.
+SullairLink can record local SQLite history and queue selected observations
+from completed poll batches for export to a remote HTTP API. Per-register save
+policies affect which measurements are included; polling and offline connection
+events remain distinct. The exporter is disabled by default and does not issue
+any Modbus writes. Turning local history recording off does not disable
+configured remote export.
 
 ## Dashboard view
 
@@ -142,6 +144,10 @@ units, quality status, and per-reading errors stay with their poll context.
 The receiving table and Edge Function are managed outside this repository.
 The receiving table should store one row per poll event, with measurements in
 a JSONB array and a time index on compressor serial number and capture time.
+Per-register polling and save policies change event frequency and the contents
+of each `measurements` array, but do not require a Supabase table migration
+while this event envelope and column mapping stay unchanged. Update the Edge
+Function if its validation assumes a fixed register list or cadence.
 
 SullairLink sends the batch envelope it already produces. The Edge Function
 maps each event as follows:

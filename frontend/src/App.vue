@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleAlert, TriangleAlert, X } from '@lucide/vue'
-import { api, type Catalog, type CounterHistoryEvent, type DeliveryStatus, type DiscreteHistoryEvent, type DiscreteHistoryPayload, type HistoryPayload, type Observation, type RegisterDefinition, type Snapshot } from './api'
+import { api, type Catalog, type CounterHistoryEvent, type DeliveryStatus, type DiscreteHistoryEvent, type DiscreteHistoryPayload, type HistoryPayload, type Observation, type RegisterCollectionSettings, type RegisterDefinition, type Snapshot } from './api'
 import logoUrl from './assets/sullairlink_logo.png'
 import DeliverySettings from './components/DeliverySettings.vue'
 import DriveDiagnostics from './components/DriveDiagnostics.vue'
@@ -53,6 +53,9 @@ const discreteHistoryTruncated = ref(false)
 const discreteHistoryLoading = ref(false)
 const discreteHistoryRange = ref<{ start_utc: string; end_utc: string } | null>(null)
 const selected = ref<RegisterDefinition | null>(null)
+const registerCollectionPolicy = ref<RegisterCollectionSettings | null>(null)
+const registerCollectionSaving = ref(false)
+const registerCollectionMessage = ref('')
 const livePreview = ref<Record<string, any> | null>(null)
 const loading = ref(false)
 const previewLoading = ref(false)
@@ -65,6 +68,10 @@ const settingsSection = ref<SettingsSection>(initialHash === 'delivery' ? 'deliv
 const identityForm = ref({ name: '', model: '', serial_number: '' })
 const displaySettings = ref({ unitSystem: 'imperial', temperatureUnit: 'F', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, precision: 2, staleSeconds: 15, startupView: 'overview' })
 const alarmSettings = ref({ communicationDelaySeconds: 10, bannerEnabled: true })
+const discreteCollectionDecoders = new Set([
+  'bitfield', 'mode_code', 'language', 'pressure_units', 'temperature_units',
+  'mode_set', 'state_code', 'sts_state_code', 'fault_code', 'packed_ymd',
+])
 // Keep the older dashboard aliases as fallbacks while register-key display names are adopted.
 const defaultOperatorLabels: Record<string, string> = {
   discharge: 'Package pressure', sump: 'Sump pressure', oil: 'Oil pressure', network: 'Network pressure',
@@ -96,7 +103,7 @@ const pageInfo: Record<View, [string, string]> = {
   overview: ['Overview', 'Live operating condition and recent activity'],
   alarms: ['Alarm summary', 'Active abnormal conditions and communication status'],
   trends: ['Trends', 'Recorded numeric history for selected metrics'],
-  events: ['Events', 'Recorded state, mode, and fault transitions'],
+  events: ['Events', 'Recorded structured-register transitions'],
   sequence: ['Sequence diagnostics', 'Read-only sequence values and address verification'],
   drive: ['Drive diagnostics', 'Read-only VFD values and register verification'],
   registers: ['Register explorer', 'Catalog reference and pilot tracking scope'],
@@ -396,6 +403,19 @@ function value(key: string, fallback = '—') {
   const formatted = formatNumber(item.value)
   return item.unit ? `${formatted} ${item.unit}` : formatted
 }
+function registerFreshness(key: string) {
+  const sample = snapshot.value.values?.[key] || snapshot.value.counters?.[key]
+  if (!sample?.sampled_at_utc) return 'Awaiting first read'
+  const age = Math.max(0, Math.floor((liveClock.value - new Date(sample.sampled_at_utc).getTime()) / 1000))
+  const definition = catalog.value.registers.find((item) => item.pilot_dashboard_key === key || item.key === key)
+  const policy = definition?.collection_settings
+  const interval = policy?.use_baseline === false && policy.poll_interval_seconds
+    ? policy.poll_interval_seconds
+    : settings.value.collection?.fast_interval_seconds || 30
+  if (sample.status === 'error') return `Read error · last checked ${formatDuration(age)} ago`
+  if (age > Math.max(15, interval * 2 + 10)) return `Stale · last read ${formatDuration(age)} ago`
+  return `Updated ${formatDuration(age)} ago`
+}
 function contextValue(item: RegisterDefinition) {
   return item.pilot_dashboard_key === 'fault' ? faultLabel.value : value(item.pilot_dashboard_key || item.key)
 }
@@ -625,10 +645,36 @@ function counterEventValues(event: CounterHistoryEvent) {
 async function toggleLogging(enabled: boolean) { snapshot.value = await api<Snapshot>('/api/logging', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }) }
 async function openRegister(item: RegisterDefinition) {
   selected.value = item
+  registerCollectionPolicy.value = item.collection_settings ? { ...item.collection_settings } : {
+    enabled: false, use_baseline: true, poll_interval_seconds: null, save_mode: 'timer',
+    save_interval_seconds: null, change_threshold: 0, trigger_operator: 'above', trigger_value: 0,
+  }
+  registerCollectionMessage.value = ''
   displayNameInput.value = registerDisplayName(item)
   displayNameEditing.value = false
   displayNameMessage.value = ''
   await refreshRegisterPreview(item)
+}
+async function saveRegisterCollectionPolicy() {
+  if (!selected.value || !registerCollectionPolicy.value) return
+  const registerKey = selected.value.key
+  registerCollectionSaving.value = true
+  registerCollectionMessage.value = ''
+  try {
+    const result = await api<{ settings: RegisterCollectionSettings }>('/api/register-collection-settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ register_key: registerKey, settings: registerCollectionPolicy.value }),
+    })
+    registerCollectionPolicy.value = result.settings
+    const updated = { ...selected.value, collection_settings: result.settings }
+    selected.value = updated
+    catalog.value.registers = catalog.value.registers.map((item) => item.key === registerKey ? updated : item)
+    registerCollectionMessage.value = 'Collection policy saved on this device.'
+  } catch (error) {
+    registerCollectionMessage.value = String(error)
+  } finally {
+    registerCollectionSaving.value = false
+  }
 }
 function beginDisplayNameEdit() {
   if (!selected.value) return
@@ -773,7 +819,6 @@ onBeforeUnmount(() => {
         :registers="catalog.registers"
         :display-names="operatorLabels"
         :fast-interval-seconds="settings.collection.fast_interval_seconds"
-        :counter-interval-seconds="settings.collection.counter_interval_seconds"
         @select="openRegister"
       />
       <DriveDiagnostics
@@ -801,20 +846,21 @@ onBeforeUnmount(() => {
           <div class="muted">Last process/status poll: {{ processPollTime ? formatTimestamp(processPollTime) : 'Waiting for first poll' }} · Live values refresh automatically.</div>
         </div>
         <div class="context-strip">
-          <div v-for="item in contextPoints" :key="item.key"><span class="context-label">{{ registerDisplayName(item) }}</span><strong :class="{ 'alarm-text': item.pilot_dashboard_key === 'fault' && faultActive }">{{ contextValue(item) }}</strong></div>
+          <div v-for="item in contextPoints" :key="item.key"><span class="context-label">{{ registerDisplayName(item) }}</span><strong :class="{ 'alarm-text': item.pilot_dashboard_key === 'fault' && faultActive }">{{ contextValue(item) }}</strong><small>{{ registerFreshness(item.pilot_dashboard_key || item.key) }}</small></div>
         </div>
         <div class="section-title-row"><div><h2>Process readings</h2><p class="muted">Select a reading to open its 24-hour history.</p></div></div>
         <div class="grid metrics">
-          <button v-for="item in liveMetrics" :key="item.key" type="button" class="card metric-card" :aria-label="`${registerDisplayName(item)}: ${value(item.pilot_dashboard_key || item.key)}. Open 24-hour trend`" @click="openTrend(item)">
+          <button v-for="item in liveMetrics" :key="item.key" type="button" class="card metric-card" :aria-label="`${registerDisplayName(item)}: ${value(item.pilot_dashboard_key || item.key)}. ${registerFreshness(item.pilot_dashboard_key || item.key)}. Open 24-hour trend`" @click="openTrend(item)">
             <div class="metric-label">{{ registerDisplayName(item) }}</div>
             <div class="metric-value">{{ value(item.pilot_dashboard_key || item.key) }}</div>
+            <small class="metric-meta">{{ registerFreshness(item.pilot_dashboard_key || item.key) }}</small>
             <small class="metric-action">Open 24-hour trend <span aria-hidden="true">→</span></small>
           </button>
         </div>
         <div class="grid cols overview-secondary-grid">
           <div class="card list">
             <h2>Tracked usage counters</h2><p class="muted" role="status">{{ counterPollLabel }}</p>
-            <button v-for="item in operationCounters" :key="item.key" type="button" class="row counter-row" :aria-label="`${registerDisplayName(item)}: ${counter(item.pilot_dashboard_key || item.key)}. Open trend`" @click="openTrend(item)"><span>{{ registerDisplayName(item) }}</span><strong>{{ counter(item.pilot_dashboard_key || item.key) }}</strong></button>
+            <button v-for="item in operationCounters" :key="item.key" type="button" class="row counter-row" :aria-label="`${registerDisplayName(item)}: ${counter(item.pilot_dashboard_key || item.key)}. ${registerFreshness(item.pilot_dashboard_key || item.key)}. Open trend`" @click="openTrend(item)"><span>{{ registerDisplayName(item) }}<small>{{ registerFreshness(item.pilot_dashboard_key || item.key) }}</small></span><strong>{{ counter(item.pilot_dashboard_key || item.key) }}</strong></button>
           </div>
           <div class="card">
             <div class="section-head"><h2>Telemetry export</h2><span class="pill" :class="deliveryState.className">{{ deliveryState.label }}</span></div>
@@ -867,7 +913,7 @@ onBeforeUnmount(() => {
         <div v-if="discreteHistoryRange" class="muted">Requested: {{ formatTimestamp(discreteHistoryRange.start_utc) }} to {{ formatTimestamp(discreteHistoryRange.end_utc) }}</div>
         <section class="card discrete-history-card" aria-labelledby="discrete-history-heading">
           <div class="section-head">
-            <div><h2 id="discrete-history-heading">State, mode, and fault transitions</h2><p class="muted">Recorded changes and quality transitions. These records are historical context and do not imply an active alarm.</p></div>
+            <div><h2 id="discrete-history-heading">Structured register transitions</h2><p class="muted">Recorded changes and quality transitions for decoded state, fault, bit, and identity values. These records are historical context and do not imply an active alarm.</p></div>
             <span class="pill">{{ discreteHistory.length.toLocaleString() }} events</span>
           </div>
           <div v-if="discreteHistoryError" class="notice" role="alert">{{ discreteHistoryError }}</div>
@@ -887,7 +933,7 @@ onBeforeUnmount(() => {
               </tbody>
             </table>
           </div>
-          <p v-else class="muted">No state, mode, or fault transitions were recorded in this time range.</p>
+          <p v-else class="muted">No structured register transitions were recorded in this time range.</p>
           <p v-if="discreteHistoryTruncated" class="muted" role="status">Showing the latest 5,000 events in this range. Narrow the selected time range to see earlier transitions.</p>
           <p class="muted discrete-retention-note">Transition history follows the configured total history retention period. Each entry keeps event time, prior/new decoded value, quality, raw words, decoder, and catalog version.</p>
         </section>
@@ -925,10 +971,10 @@ onBeforeUnmount(() => {
           <div class="card">
             <h2>Data collection</h2><p class="muted">Runtime collector settings. Changes affect local polling only.</p>
             <div class="form-grid">
-              <label>Live poll interval (seconds)<input v-model.number="settings.collection.fast_interval_seconds" type="number" min="1" max="60"></label>
-              <label>Counter poll interval (seconds)<input v-model.number="settings.collection.counter_interval_seconds" type="number" min="10" max="3600"></label>
+              <label>Baseline poll interval (seconds)<input v-model.number="settings.collection.fast_interval_seconds" type="number" min="1" max="60"></label>
               <label>Connection timeout (seconds)<input v-model.number="settings.collection.timeout_seconds" type="number" min="0.5" max="10" step="0.5"></label>
             </div>
+            <p class="muted">Registers set to use the baseline are read at this interval. Individual register overrides are configured in Registry Explorer.</p>
             <button @click="saveSettings">{{ settingsLoading ? 'Applying...' : 'Apply collection settings' }}</button>
           </div>
           <div class="card">
@@ -1093,6 +1139,83 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="modal-content">
+        <section v-if="selected.collection_eligible && registerCollectionPolicy" class="register-collection-settings">
+          <header class="collection-policy-heading">
+            <div>
+              <h3>Collection settings</h3>
+              <p>Choose when to read this register and when to keep its readings.</p>
+            </div>
+            <span class="collection-policy-point">{{ registerDisplayName(selected) }}</span>
+          </header>
+
+          <label class="collection-enabled-row">
+            <span class="switch"><input v-model="registerCollectionPolicy.enabled" type="checkbox" role="switch" :aria-label="`Collect ${registerDisplayName(selected)}`"></span>
+            <span class="collection-enabled-copy">
+              <strong>Collect this register</strong>
+              <small>{{ registerCollectionPolicy.enabled ? 'This register is included in polling.' : 'This register is currently excluded from polling.' }}</small>
+            </span>
+          </label>
+
+          <div v-if="registerCollectionPolicy.enabled" class="collection-policy-body">
+            <fieldset class="collection-policy-group">
+              <legend><span class="collection-step">1</span> Poll frequency</legend>
+              <p class="collection-group-help">How often should the device read this register?</p>
+              <div class="collection-choice-grid collection-poll-choices">
+                <label class="collection-choice" :class="{ selected: registerCollectionPolicy.use_baseline }">
+                  <input v-model="registerCollectionPolicy.use_baseline" type="radio" name="register-poll-mode" :value="true">
+                  <span><strong>Use baseline</strong><small>Every {{ settings.collection.fast_interval_seconds || 30 }} seconds</small></span>
+                </label>
+                <label class="collection-choice" :class="{ selected: !registerCollectionPolicy.use_baseline }">
+                  <input v-model="registerCollectionPolicy.use_baseline" type="radio" name="register-poll-mode" :value="false">
+                  <span><strong>Custom interval</strong><small>Set a schedule for this register</small></span>
+                </label>
+              </div>
+              <label v-if="!registerCollectionPolicy.use_baseline" class="collection-value-field">
+                <span>Read every</span>
+                <span class="collection-input-unit"><input v-model.number="registerCollectionPolicy.poll_interval_seconds" type="number" min="1" max="3600" aria-label="Poll interval in seconds"><span>seconds</span></span>
+              </label>
+            </fieldset>
+
+            <fieldset class="collection-policy-group">
+              <legend><span class="collection-step">2</span> Save readings</legend>
+              <p class="collection-group-help">Choose which readings are added to local history and sent for export.</p>
+              <div class="collection-choice-grid collection-save-choices">
+                <label class="collection-choice" :class="{ selected: registerCollectionPolicy.save_mode === 'timer' }">
+                  <input v-model="registerCollectionPolicy.save_mode" type="radio" name="register-save-mode" value="timer">
+                  <span><strong>On a schedule</strong><small>Keep a reading periodically</small></span>
+                </label>
+                <label class="collection-choice" :class="{ selected: registerCollectionPolicy.save_mode === 'change' }">
+                  <input v-model="registerCollectionPolicy.save_mode" type="radio" name="register-save-mode" value="change">
+                  <span><strong>When it changes</strong><small>Keep readings when the value changes</small></span>
+                </label>
+                <label v-if="selected.decoder !== 'ascii_text' && selected.decoder !== 'sullair_part_number'" class="collection-choice" :class="{ selected: registerCollectionPolicy.save_mode === 'trigger' }">
+                  <input v-model="registerCollectionPolicy.save_mode" type="radio" name="register-save-mode" value="trigger">
+                  <span><strong>When a condition is met</strong><small>Keep readings when a trigger is entered or cleared</small></span>
+                </label>
+              </div>
+
+              <label v-if="registerCollectionPolicy.save_mode === 'timer'" class="collection-value-field">
+                <span>Save every <small>Leave blank to save each time this register is read.</small></span>
+                <span class="collection-input-unit"><input v-model.number="registerCollectionPolicy.save_interval_seconds" type="number" min="1" max="86400" placeholder="Same as poll interval" aria-label="Save interval in seconds"><span>seconds</span></span>
+              </label>
+              <label v-if="registerCollectionPolicy.save_mode === 'change' && !discreteCollectionDecoders.has(selected.decoder || '') && selected.decoder !== 'ascii_text' && selected.decoder !== 'sullair_part_number'" class="collection-value-field">
+                <span>Minimum change to save <small>Compared with the last saved reading ({{ selected.unit || 'register units' }}).</small></span>
+                <span class="collection-input-unit"><input v-model.number="registerCollectionPolicy.change_threshold" type="number" min="0" step="any" aria-label="Minimum numeric change"><span>{{ selected.unit || 'units' }}</span></span>
+              </label>
+              <p v-else-if="registerCollectionPolicy.save_mode === 'change'" class="collection-rule-note">A reading is saved when its decoded state differs from the last saved state.</p>
+              <div v-if="registerCollectionPolicy.save_mode === 'trigger'" class="collection-trigger-fields">
+                <label><span>Trigger condition</span><select v-model="registerCollectionPolicy.trigger_operator"><option v-if="!discreteCollectionDecoders.has(selected.decoder || '')" value="above">Value is above</option><option v-if="!discreteCollectionDecoders.has(selected.decoder || '')" value="below">Value is below</option><option value="equals">Value equals</option></select></label>
+                <label><span>Trigger value <small>{{ selected.unit || 'register value' }}</small></span><input v-model.number="registerCollectionPolicy.trigger_value" type="number" step="any"></label>
+              </div>
+            </fieldset>
+            <p class="collection-safety-note">Enable only registers supported by this controller. The first valid reading is always saved; short intervals increase controller traffic and local storage use.</p>
+          </div>
+
+          <footer class="collection-policy-footer">
+            <p v-if="registerCollectionMessage" :class="['collection-policy-status', { error: registerCollectionMessage !== 'Collection policy saved on this device.' }]" role="status" aria-live="polite">{{ registerCollectionMessage }}</p>
+            <button type="button" class="collection-save-button" :disabled="registerCollectionSaving" @click="saveRegisterCollectionPolicy">{{ registerCollectionSaving ? 'Saving settings…' : 'Save settings' }}</button>
+          </footer>
+        </section>
         <div class="kv modal-grid">
           <div><small>Catalog description</small><strong>{{ selected.description || selected.key }}</strong></div>
           <div v-for="item in [['Register key',selected.key],['Documented address',selected.documented_address ?? selected.address],['Wire address',selected.wire_address],['Number of 16-bit words',selected.width],['Modbus function',modbusFunctionDisplay(selected)],['Category',selected.category],['Metric',selected.metric],['Unit',selected.unit],['Scale',selected.scale],['Raw type',selected.raw_type],['Access',selected.access],['Status',selected.implementation_status]]" :key="item[0]"><small>{{ item[0] }}</small><strong>{{ item[1] ?? '—' }}</strong></div>

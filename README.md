@@ -60,11 +60,13 @@ cd ..
 See [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) for the system
 boundaries and operating commands.
 The one-compressor pilot defaults to sampling STS process and status points
-every 30 seconds and accumulated-use counters every 5 minutes. The runtime selection is
-declared once as `PILOT_TELEMETRY` in
+every 30 seconds and accumulated-use counters every 5 minutes. Set a baseline
+poll interval in Data collection settings, then configure register-specific
+polling and save policies in Registry Explorer. Pilot presentation metadata is
+declared as `PILOT_TELEMETRY` in
 [`src/sullairlink/collection/collector.py`](src/sullairlink/collection/collector.py);
-polling, the overview, and Registry Explorer derive their selected points from
-that declaration.
+the overview uses its display metadata, while persisted Registry Explorer
+policies determine scheduled points and per-register cadence.
 
 See [docs/COMPRESSOR_DATA_MAP.md](docs/COMPRESSOR_DATA_MAP.md) for the readable
 Modbus address inventory and evidence notes. Its scheduled-collection table

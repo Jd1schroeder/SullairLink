@@ -15,7 +15,7 @@ from typing import Any
 # This key records the application schema revision in ``schema_metadata``.
 # Existing databases are still inspected for individual columns so interrupted
 # or older upgrades can be resumed safely.
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_metadata (
@@ -26,6 +26,18 @@ CREATE TABLE IF NOT EXISTS schema_metadata (
 CREATE TABLE IF NOT EXISTS operator_labels (
     register_key TEXT PRIMARY KEY,
     label TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS collection_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS register_collection_settings (
+    register_key TEXT PRIMARY KEY,
+    settings_json TEXT NOT NULL,
     updated_at_utc TEXT NOT NULL
 );
 
@@ -374,7 +386,11 @@ def _backfill_discrete_history(connection: sqlite3.Connection) -> None:
         FROM register_observations o
         JOIN poll_runs p ON p.id=o.poll_run_id
         JOIN register_definitions d ON d.id=o.register_definition_id
-        WHERE d.decoder IN ('mode_code', 'state_code', 'sts_state_code', 'fault_code')
+        WHERE d.decoder IN (
+            'bitfield', 'mode_code', 'language', 'pressure_units',
+            'temperature_units', 'mode_set', 'state_code', 'sts_state_code',
+            'fault_code', 'packed_ymd', 'ascii_text', 'sullair_part_number'
+        )
         ORDER BY utc_timestamp_us(o.captured_at_utc), o.id
         """
     )

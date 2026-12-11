@@ -615,7 +615,7 @@ class HistoryRepository:
         register_key: str | None = None,
         limit: int = 5_000,
     ) -> list[dict[str, Any]]:
-        """Return retained state/mode/fault transitions with one overflow row."""
+        """Return retained structured-register transitions with one overflow row."""
 
         start = self._parse_timestamp(start_utc, field_name="start_utc")
         end = self._parse_timestamp(end_utc, field_name="end_utc")

@@ -1,7 +1,8 @@
 # SullairLink local storage
 
-The first SQLite storage version is implemented in
-[`storage/database.py`](D:/Apps/SullairLink/storage/database.py).
+SQLite storage and additive schema migrations are implemented in
+[`src/sullairlink/storage/database.py`](../src/sullairlink/storage/database.py)
+and [`schema.py`](../src/sullairlink/storage/schema.py).
 
 The initialized database is:
 
@@ -15,7 +16,8 @@ It contains:
 - compressor identity and connection settings;
 - poll-run records with connection state and error counts;
 - raw register words and decoded values;
-- alarm-event and metric-rollup tables reserved for the next collector stage.
+- numeric rollups, discrete state transitions, counter anomaly events, and
+  per-register collection policies.
 
 The storage layer does not contact the compressor and does not expose Modbus
 write operations.
@@ -86,8 +88,9 @@ data. Offline poll cause is available only while its poll record remains in
 the configured local history retention window; gaps still break based on
 timestamps after detailed poll records age out.
 
-When local database logging is enabled, structured mode, state, and fault
-decoders are recorded separately in `discrete_state_events`. The first
+When local database logging is enabled, structured register decoders (state,
+mode, fault, bitfield, identity, and unit codes) are recorded separately in
+`discrete_state_events`. The first
 observed value and each later decoded-value,
 decoder, or quality change records event time, prior and new value, raw words,
 status/error, register definition, decoder, and catalog version. Repeated
@@ -107,6 +110,32 @@ and register-observation inserts. Scheduled rollup and retention cleanup
 continues while recording is disabled; old data remains only through its
 configured retention window. The setting is runtime-only and defaults to ON
 after a restart.
+
+## Per-register collection policy
+
+The baseline poll interval is configured under **Settings → Data collection**.
+Each supported register can use that baseline or an individual poll interval
+from its Registry Explorer details. Existing process/status pilot points use
+the baseline; the seven existing counters keep a 300-second per-register
+override. Newly enabled registers are limited to catalog entries defined as
+read-only input-register reads (Modbus function 4). They are disabled by
+default; confirm controller/model applicability before enabling a catalog
+entry. Enabling many registers at short intervals increases controller
+request volume and local history growth.
+
+Polling and recording are separate. A register can save on a timer, on value
+change, or when a trigger condition changes state. A blank save interval uses
+that register's poll interval. Numeric change thresholds use decoded engineering
+units; discrete decoded values use exact changes. Trigger rules support above,
+below, and equals comparisons. Triggers are evaluated on each read and save
+both entry into and exit from the matching condition. The first reading and
+quality changes are always retained. Since trigger evaluation depends on a
+read, a trigger cannot be detected faster than that register's poll interval.
+
+Global and per-register policies are stored in SQLite and survive a restart.
+Only readings selected by their save policy are added to local history and
+remote export; live snapshots still update on every successful read. Offline
+polls remain recorded as connection events.
 
 ## Collector usage
 

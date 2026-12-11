@@ -31,7 +31,14 @@ Track a point only when it answers a stated analysis question or supplies necess
 
 ## Implemented pilot tracking set
 
-The exact 19 register keys, addresses, units, and scales are listed in the data map's **Current scheduled collection** table. The runtime selection is declared once as `PILOT_TELEMETRY` in `src/sullairlink/collection/collector.py`; polling and dashboard views derive from it. This policy records the purpose and cadence rationale without maintaining a second key list.
+The 19 default pilot register keys, addresses, units, and scales are listed in
+the data map's **Current scheduled collection** table. Pilot presentation
+metadata is declared as `PILOT_TELEMETRY` in
+`src/sullairlink/collection/collector.py`. Operators can enable additional
+catalog input registers and set per-register polling and recording policies
+from Registry Explorer; those policies are persisted in SQLite. New catalog
+entries are disabled by default and should be confirmed for the installed
+controller before enabling.
 
 ### Operating and fault context - sample every 30 seconds
 
@@ -88,7 +95,12 @@ Some deferred points may be useful for targeted troubleshooting or future analys
 
 ## Current behavior versus proposal
 
-The current target configuration samples the selected STS process/status set every 30 seconds and counters every five minutes. Durable history and export use a 30-second interval for the process/status group; counters are naturally sent every five minutes because they are polled at that cadence. Telemetry export no longer depends on the dashboard's local-history toggle, and offline poll events are queued so the endpoint can see communication gaps. See `CollectorConfig` and `_record_and_update()` in `src/sullairlink/collection/collector.py`.
+The defaults use a 30-second baseline for process/status points and a
+300-second per-register override for counters. Per-register policies can save
+on a timer, when the value changes, or when a threshold trigger enters/leaves
+its condition. Only selected observations are exported; offline poll events
+remain queued so the endpoint can see communication gaps. See the collection
+policy section in `docs/STORAGE.md`.
 
 The collector now queues periodic 30-second process/status samples, five-minute usage counters, compressor model/serial metadata, and offline poll events when remote export is enabled. No AI behavior or field/HMI validation is included.
 

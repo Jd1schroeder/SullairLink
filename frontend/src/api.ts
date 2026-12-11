@@ -7,8 +7,8 @@ export type Snapshot = {
     warnings?: { connected?: boolean; time?: string | null; error?: string | null }
   }
   warnings?: Record<string, { register?: number; raw?: number; decoded?: { active_bits?: number[] } }>
-  values?: Record<string, { value?: unknown; raw?: unknown; unit?: string; decoded?: { label?: string } }>
-  counters?: Record<string, { formatted?: string; value?: unknown; raw?: unknown }>
+  values?: Record<string, { value?: unknown; raw?: unknown; unit?: string; status?: string; sampled_at_utc?: string; decoded?: { label?: string } }>
+  counters?: Record<string, { formatted?: string; value?: unknown; raw?: unknown; status?: string; sampled_at_utc?: string }>
   collector?: { running?: boolean; recording_enabled?: boolean; errors?: Record<string, string>; error_at?: string }
   error?: string | null
 }
@@ -39,9 +39,22 @@ export type RegisterDefinition = {
   pilot_dashboard_key?: string | null
   pilot_display_group?: 'context' | 'metric' | 'counter' | null
   pilot_display_label?: string | null
+  collection_eligible?: boolean
+  collection_settings?: RegisterCollectionSettings
   notes?: string
   value_labels?: Array<{ raw_value: number; label: string; description?: string; model_scope?: string; source_document?: string; source_page?: string; verified?: boolean }>
   bit_labels?: Array<{ bit_index: number; warning_number: number; label: string; model_scope?: string; source_document?: string; source_page?: string; verified?: boolean }>
+}
+
+export type RegisterCollectionSettings = {
+  enabled: boolean
+  use_baseline: boolean
+  poll_interval_seconds: number | null
+  save_mode: 'timer' | 'change' | 'trigger'
+  save_interval_seconds: number | null
+  change_threshold: number
+  trigger_operator: 'above' | 'below' | 'equals'
+  trigger_value: number
 }
 
 export type Catalog = { registers: RegisterDefinition[]; summary?: Record<string, unknown> }

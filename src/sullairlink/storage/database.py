@@ -321,6 +321,61 @@ class SullairDatabase:
             connection.commit()
         return self.operator_labels()
 
+    def collection_settings(self) -> dict[str, str]:
+        """Return persisted global collection settings."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT key, value FROM collection_settings ORDER BY key"
+            ).fetchall()
+        return {str(row["key"]): str(row["value"]) for row in rows}
+
+    def save_collection_settings(self, settings: dict[str, Any]) -> None:
+        """Persist non-secret global collection settings."""
+        now = utc_now()
+        with self._connect() as connection:
+            for key, value in settings.items():
+                connection.execute(
+                    """INSERT INTO collection_settings(key, value, updated_at_utc)
+                       VALUES (?, ?, ?)
+                       ON CONFLICT(key) DO UPDATE SET
+                         value=excluded.value, updated_at_utc=excluded.updated_at_utc""",
+                    (str(key), str(value), now),
+                )
+            connection.commit()
+
+    def register_collection_settings(self) -> dict[str, dict[str, Any]]:
+        """Return persisted per-register collection policies."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT register_key, settings_json FROM register_collection_settings"
+            ).fetchall()
+        result: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            value = json.loads(str(row["settings_json"]))
+            if isinstance(value, dict):
+                result[str(row["register_key"])] = value
+        return result
+
+    def save_register_collection_settings(
+        self, register_key: str, settings: dict[str, Any]
+    ) -> None:
+        """Persist one register's polling and recording policy."""
+        with self._connect() as connection:
+            connection.execute(
+                """INSERT INTO register_collection_settings
+                     (register_key, settings_json, updated_at_utc)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(register_key) DO UPDATE SET
+                     settings_json=excluded.settings_json,
+                     updated_at_utc=excluded.updated_at_utc""",
+                (
+                    register_key,
+                    json.dumps(settings, sort_keys=True, separators=(",", ":")),
+                    utc_now(),
+                ),
+            )
+            connection.commit()
+
     def sync_catalog(
         self,
         *,
@@ -660,7 +715,12 @@ class SullairDatabase:
                         possible_controller_replacement=likely_replacement,
                     )
                 decoder = (definition_decoders or {}).get(observation.register_key)
-                if decoder not in {"mode_code", "state_code", "sts_state_code", "fault_code"}:
+                if decoder not in {
+                    "bitfield", "mode_code", "language", "pressure_units",
+                    "temperature_units", "mode_set", "state_code",
+                    "sts_state_code", "fault_code", "packed_ymd", "ascii_text",
+                    "sullair_part_number",
+                }:
                     continue
 
                 new_value = (
@@ -881,6 +941,8 @@ class SullairDatabase:
             "metric_rollups",
             "discrete_state_events",
             "counter_events",
+            "register_collection_settings",
+            "collection_settings",
         )
         with self._connect() as connection:
             query = " UNION ALL ".join(

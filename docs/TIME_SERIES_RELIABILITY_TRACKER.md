@@ -161,7 +161,9 @@ longer-term diagnostics after the raw rows are purged.
 
 **Completion evidence:** Schema version 6 adds `discrete_state_events` for
 initial observations and decoded-value, decoder, or quality transitions from
-fault, mode, and both state decoders. Events preserve time, prior/new decoded
+fault, mode, and both state decoders. The collection-policy update extends the
+same event path to structured bitfield, unit, date, text, and identity decoders.
+Events preserve time, prior/new decoded
 value, raw words, status/error, register identity, decoder, and catalog
 version. Startup backfills retained raw discrete rows exactly once using an
 observation-id uniqueness key, so upgrade preserves transitions still within

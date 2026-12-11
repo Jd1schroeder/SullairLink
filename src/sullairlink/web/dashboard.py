@@ -103,11 +103,11 @@ def read_compressor():
     return snapshot
 
 
-@lru_cache(maxsize=1)
 def register_library_payload():
     """Return the complete local catalog without contacting the compressor."""
 
     pilot_points = {point.register_key: point for point in PILOT_TELEMETRY}
+    collection_policies = COLLECTOR.register_collection_settings()
     registers = []
     for register in ALL_REGISTERS:
         payload = register.to_dict()
@@ -116,6 +116,22 @@ def register_library_payload():
         payload['pilot_dashboard_key'] = point.dashboard_key if point else None
         payload['pilot_display_group'] = point.display_group if point else None
         payload['pilot_display_label'] = point.display_label if point else None
+        payload['collection_settings'] = collection_policies.get(
+            register.key,
+            {
+                'enabled': False,
+                'use_baseline': True,
+                'poll_interval_seconds': None,
+                'save_mode': 'timer',
+                'save_interval_seconds': None,
+                'change_threshold': 0.0,
+                'trigger_operator': 'above',
+                'trigger_value': 0.0,
+            },
+        )
+        payload['collection_eligible'] = (
+            register.function_code == 4 and register.access == 'input_read_only'
+        )
         payload['value_labels'] = (
             DATABASE.value_labels_for_register(register_key=register.key)
             if register.decoder in (
@@ -625,14 +641,10 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
         end_utc=range_end_utc,
     )
     collection_settings = COLLECTOR.collection_settings()
-    counter_keys = {
-        point.register_key for point in PILOT_TELEMETRY
-        if point.poll_group == 'counter'
-    }
-    expected_interval_seconds = float(collection_settings[
-        'counter_interval_seconds' if register_key in counter_keys
-        else 'history_interval_seconds'
-    ])
+    expected_interval_seconds = (
+        COLLECTOR.effective_poll_interval(register_key)
+        if register_key else float(collection_settings['fast_interval_seconds'])
+    )
     resolution_seconds = (
         int(observations[0]['bucket_seconds']) if observations else None
     )
@@ -692,7 +704,7 @@ def history_payload(register_key=None, start_utc=None, end_utc=None):
 
 
 def discrete_history_payload(start_utc=None, end_utc=None, *, limit=5000):
-    """Return retained state, mode, and fault transitions for a UTC range."""
+    """Return retained structured-register transitions for a UTC range."""
 
     limit = max(1, min(int(limit), 5_000))
 
@@ -848,6 +860,7 @@ def settings_payload():
     identity = configured_compressor_identity()
     return {
         'collection': COLLECTOR.collection_settings(),
+        'register_collection': COLLECTOR.register_collection_settings(),
         'connection': {
             'host': CONFIG.compressor_ip,
             'port': CONFIG.modbus_port,
@@ -1132,9 +1145,26 @@ class Handler(BaseHTTPRequestHandler):
                     history_raw_days=settings.get('history_raw_days'),
                     history_retention_days=settings.get('history_retention_days'),
                 )
+                collection = COLLECTOR.collection_settings()
+                DATABASE.save_collection_settings({
+                    key: value for key, value in collection.items()
+                    if key != 'recording_enabled'
+                })
                 if isinstance(settings.get('recording_enabled'), bool):
                     COLLECTOR.set_recording_enabled(settings['recording_enabled'])
                 payload = json.dumps(settings_payload()).encode('utf-8')
+            elif parsed.path == '/api/register-collection-settings':
+                register_key = body.get('register_key')
+                register_settings = body.get('settings')
+                if not isinstance(register_key, str) or not isinstance(register_settings, dict):
+                    self.send_error(400, 'register_key and settings are required')
+                    return
+                try:
+                    policy = COLLECTOR.set_register_collection_settings(register_key, register_settings)
+                except (KeyError, ValueError) as error:
+                    self.send_error(400, str(error))
+                    return
+                payload = json.dumps({'register_key': register_key, 'settings': policy}).encode('utf-8')
             elif parsed.path == '/api/identity':
                 payload = json.dumps(update_compressor_identity_payload(body)).encode('utf-8')
             elif parsed.path == '/api/operator-labels':

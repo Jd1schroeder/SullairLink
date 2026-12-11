@@ -7,7 +7,6 @@ const props = defineProps<{
   registers: RegisterDefinition[]
   displayNames?: Record<string, string>
   fastIntervalSeconds?: number
-  counterIntervalSeconds?: number
 }>()
 
 const emit = defineEmits<{
@@ -81,9 +80,15 @@ watch(pageSize, () => { page.value = 1 })
 watch(pageCount, (count) => { page.value = Math.min(page.value, count) })
 
 function trackingCadence(item: RegisterDefinition) {
-  if (item.pilot_tracking === 'process_status') return `Process/status · ${props.fastIntervalSeconds || 30} s`
-  if (item.pilot_tracking === 'counter') return `Counter · ${Math.round((props.counterIntervalSeconds || 300) / 60)} min`
-  return 'Not in pilot feed'
+  const policy = item.collection_settings
+  if (!policy?.enabled) return item.collection_eligible ? 'Not collected' : 'Not eligible for scheduled reads'
+  const interval = policy.use_baseline
+    ? props.fastIntervalSeconds || 30
+    : policy.poll_interval_seconds || 30
+  const saveRule = policy.save_mode === 'timer'
+    ? `timer ${policy.save_interval_seconds || interval}s`
+    : policy.save_mode === 'change' ? 'value change' : 'trigger'
+  return `${policy.use_baseline ? 'Baseline' : 'Override'} · ${interval}s · ${saveRule}`
 }
 function sortByColumn(key: SortKey) {
   if (sortBy.value === key) sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc'
@@ -104,7 +109,7 @@ function goToPage(nextPage: number) {
       <div class="section-head">
         <div>
           <h2>Compressor data map</h2>
-          <p class="muted">The full catalog is a reference. Pilot telemetry scope is declared in the collector and shown here from that selection.</p>
+          <p class="muted">Select a register to view its definition and configure read-only collection. Only input registers with a defined read function can be scheduled.</p>
         </div>
       </div>
       <div class="toolbar register-filter-toolbar">
@@ -156,7 +161,7 @@ function goToPage(nextPage: number) {
         </nav>
         <span class="pagination-summary" aria-live="polite">{{ resultStart }}–{{ resultEnd }} of {{ filteredRegisters.length }} results</span>
       </div>
-      <p class="table-help muted">Sorted by {{ sortLabels[sortBy] }} ({{ sortDirection === 'asc' ? 'ascending' : 'descending' }}) · Opening a row requests an on-demand, read-only preview.</p>
+      <p class="table-help muted">Sorted by {{ sortLabels[sortBy] }} ({{ sortDirection === 'asc' ? 'ascending' : 'descending' }}) · Opening a row requests an on-demand, read-only preview and collection settings.</p>
     </div>
   </section>
 </template>
