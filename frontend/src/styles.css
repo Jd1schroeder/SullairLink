@@ -391,6 +391,50 @@ h2 {
 .register-filter-toolbar {
   align-items: flex-end;
 }
+.register-add-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  border-color: var(--cyan);
+  background: var(--cyan);
+  color: var(--color-on-status);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.register-add-cta span {
+  display: inline-grid;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  place-items: center;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--panel) 20%, var(--cyan));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.register-collection-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: -2px 0 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12px;
+}
+.register-collection-summary strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.register-collection-cell { min-width: 175px; }
+.register-collection-cell > span { display: block; margin-bottom: 5px; }
+.register-collection-action {
+  min-height: 28px;
+  height: auto;
+  padding: 4px 8px;
+  border-color: var(--border-strong);
+  background: var(--panel);
+  font-size: 12px;
+}
+.register-collection-action:hover { border-color: var(--cyan); }
 .toolbar input,
 .toolbar select {
   background: var(--panel);
@@ -674,7 +718,7 @@ pre {
   font-weight: 400;
 }
 .register-collection-settings {
-  margin: 0 0 20px;
+  margin: 16px 0 20px;
   padding: 0;
   border: 1px solid var(--line);
   background: var(--panel);
@@ -1174,6 +1218,7 @@ section[v-if="view === 'alarms'"] .section-head .pill {
 }
 @media (max-width: 800px) {
   .section-head { grid-template-columns: minmax(0, 1fr); }
+  .section-head .register-add-cta { grid-column: 1; grid-row: auto; justify-self: start; }
   .section-head .pill { grid-column: 1; grid-row: auto; }
   .alarm-banner { align-items: flex-start; flex-direction: column; }
   .table-pagination { grid-template-columns: 1fr auto; }

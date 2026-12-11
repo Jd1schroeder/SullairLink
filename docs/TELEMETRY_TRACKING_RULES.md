@@ -35,10 +35,11 @@ The 19 default pilot register keys, addresses, units, and scales are listed in
 the data map's **Current scheduled collection** table. Pilot presentation
 metadata is declared as `PILOT_TELEMETRY` in
 `src/sullairlink/collection/collector.py`. Operators can enable additional
-catalog input registers and set per-register polling and recording policies
-from Registry Explorer; those policies are persisted in SQLite. New catalog
-entries are disabled by default and should be confirmed for the installed
-controller before enabling.
+catalog registers with validated Modbus read functions (3 or 4) and set
+per-register polling and recording policies from Registry Explorer; those
+policies are persisted in SQLite. New catalog entries are disabled by default
+and should be confirmed for the installed controller before enabling. Catalog
+log entries without a validated function code remain unavailable for polling.
 
 ### Operating and fault context - sample every 30 seconds
 

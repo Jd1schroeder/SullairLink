@@ -23,7 +23,7 @@ modbus_lock = threading.Lock()
 
 Field = tuple[str, str]
 DefinitionField = tuple[str, str, RegisterDefinition]
-RegisterBatch = tuple[int, int, list[DefinitionField]]
+RegisterBatch = tuple[int, int, int, list[DefinitionField]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +76,16 @@ PILOT_FIELDS_BY_REGISTER = {
     for dashboard_key, register_key in LIVE_FIELDS + COUNTER_FIELDS
 }
 COUNTER_REGISTER_KEYS = {register_key for _, register_key in COUNTER_FIELDS}
+COLLECTION_READ_FUNCTIONS = {
+    (3, "holding_documented_read_write"),
+    (4, "input_read_only"),
+}
+
+
+def is_collection_eligible(definition: RegisterDefinition) -> bool:
+    """Whether a catalog definition has a supported, read-only Modbus read."""
+
+    return (definition.function_code, definition.access) in COLLECTION_READ_FUNCTIONS
 
 ACKNOWLEDGED_EXPORT_RETENTION_DAYS = 30
 HISTORY_ROLLUP_BUCKETS_PER_CLEANUP = 100
@@ -290,8 +300,8 @@ class PollingCollector:
     ) -> dict[str, Any]:
         """Validate and persist a read-only input-register collection policy."""
         definition = get_register(register_key)
-        if definition.function_code != 4 or definition.access != "input_read_only":
-            raise ValueError("Only documented read-only input registers can be scheduled")
+        if not is_collection_eligible(definition):
+            raise ValueError("Only catalog registers with a supported read function can be scheduled")
         enabled = submitted.get("enabled", False)
         use_baseline = submitted.get("use_baseline", True)
         if not isinstance(enabled, bool) or not isinstance(use_baseline, bool):
@@ -385,7 +395,7 @@ class PollingCollector:
                     definition = get_register(register_key)
                 except KeyError:
                     continue
-                if definition.function_code != 4 or definition.access != "input_read_only":
+                if not is_collection_eligible(definition):
                     continue
                 group = "counters" if register_key in COUNTER_REGISTER_KEYS else "fast"
                 baseline_key = "fast_interval_seconds"
@@ -569,7 +579,7 @@ class PollingCollector:
         *,
         counter: bool,
     ) -> tuple[dict[str, dict[str, Any]], list[RegisterObservation]]:
-        """Read compatible input-register fields in bounded contiguous batches.
+        """Read compatible input/holding-register fields in bounded batches.
 
         The controller is treated conservatively: a failed or short batch falls
         back to the existing one-register reads. This keeps the application
@@ -580,13 +590,15 @@ class PollingCollector:
             (dashboard_key, register_key, get_register(register_key))
             for dashboard_key, register_key in fields
         ]
-        definitions.sort(key=lambda item: item[2].wire_address)
+        definitions.sort(key=lambda item: (item[2].function_code or 0, item[2].wire_address))
         batches: list[RegisterBatch] = []
         current: list[DefinitionField] = []
+        function_code: int | None = None
         start: int | None = None
         end: int | None = None
         for item in definitions:
             definition = item[2]
+            item_function_code = definition.function_code
             item_start = definition.wire_address
             item_end = item_start + definition.width - 1
             should_split = False
@@ -594,32 +606,37 @@ class PollingCollector:
                 assert start is not None
                 should_split = (
                     item_end - start + 1 > 120
-                    or definition.function_code != 4
+                    or item_function_code != function_code
                 )
             if should_split:
                 assert start is not None and end is not None
-                batches.append((start, end, current))
+                assert function_code is not None
+                batches.append((function_code, start, end, current))
                 current = []
+                function_code = None
                 start = end = None
             if not current:
+                function_code = item_function_code
                 start = item_start
             current.append(item)
             end = item_end if end is None else max(end, item_end)
         if current:
             assert start is not None and end is not None
-            batches.append((start, end, current))
+            assert function_code is not None
+            batches.append((function_code, start, end, current))
 
         results: dict[str, dict[str, Any]] = {}
         observations: list[RegisterObservation] = []
-        for batch_start, batch_end, batch in batches:
+        for batch_function_code, batch_start, batch_end, batch in batches:
             count = batch_end - batch_start + 1
             started = time.perf_counter()
             try:
-                response = client.read_input_registers(
-                    address=batch_start,
-                    count=count,
-                    device_id=self.config.device_id,
+                read_registers = (
+                    client.read_holding_registers
+                    if batch_function_code == 3
+                    else client.read_input_registers
                 )
+                response = read_registers(address=batch_start, count=count, device_id=self.config.device_id)
                 raw_words = list(response.registers) if not response.isError() else []
                 if response.isError() or len(raw_words) < count:
                     raise ValueError("batch read returned an error or short response")
@@ -655,7 +672,12 @@ class PollingCollector:
         definition = get_register(register_key)
         started = time.perf_counter()
         try:
-            response = client.read_input_registers(
+            read_registers = (
+                client.read_holding_registers
+                if definition.function_code == 3
+                else client.read_input_registers
+            )
+            response = read_registers(
                 address=definition.wire_address,
                 count=definition.width,
                 device_id=self.config.device_id,
@@ -1000,5 +1022,6 @@ __all__ = [
     "LIVE_FIELDS",
     "PILOT_TELEMETRY",
     "PollingCollector",
+    "is_collection_eligible",
     "modbus_lock",
 ]

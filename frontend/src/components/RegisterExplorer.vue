@@ -11,6 +11,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   select: [register: RegisterDefinition]
+  configureCollection: [register: RegisterDefinition]
 }>()
 
 const search = ref('')
@@ -23,14 +24,17 @@ const page = ref(1)
 const pageSize = ref(10)
 
 const categories = computed(() => [...new Set(props.registers.map((item) => item.category).filter(Boolean))].sort())
+const pollableRegisters = computed(() => props.registers.filter((item) => item.collection_eligible))
+const collectedRegisters = computed(() => pollableRegisters.value.filter((item) => item.collection_settings?.enabled))
+const availableRegisters = computed(() => pollableRegisters.value.filter((item) => !item.collection_settings?.enabled))
 const sortLabels: Record<SortKey, string> = {
   key: 'Register', description: 'Display name', address: 'Documented / wire address',
-  function: 'Function', unit: 'Unit', tracking: 'Pilot tracking', evidence: 'Catalog evidence',
+  function: 'Function', unit: 'Unit', tracking: 'Collection status', evidence: 'Catalog evidence',
 }
 const columns: Array<{ key: SortKey; label: string }> = [
   { key: 'key', label: 'Register' }, { key: 'description', label: 'Display name' },
   { key: 'address', label: 'Documented / wire' }, { key: 'function', label: 'Function' },
-  { key: 'unit', label: 'Unit' }, { key: 'tracking', label: 'Pilot tracking' },
+  { key: 'unit', label: 'Unit' }, { key: 'tracking', label: 'Collection' },
   { key: 'evidence', label: 'Catalog evidence' },
 ]
 function displayName(item: RegisterDefinition) {
@@ -42,9 +46,12 @@ function displayName(item: RegisterDefinition) {
 }
 const filteredRegisters = computed(() => props.registers.filter((item) => {
   const haystack = `${JSON.stringify(item)} ${displayName(item)}`.toLowerCase()
-  return (!search.value || haystack.includes(search.value.toLowerCase())) &&
-    (!category.value || item.category === category.value) &&
-    (scope.value !== 'pilot' || !!item.pilot_tracking)
+  const inScope = scope.value === 'pilot' ? !!item.pilot_tracking
+    : scope.value === 'collected' ? !!item.collection_settings?.enabled
+      : scope.value === 'available' ? !!item.collection_eligible && !item.collection_settings?.enabled
+        : scope.value === 'pollable' ? !!item.collection_eligible : true
+  return inScope && (!search.value || haystack.includes(search.value.toLowerCase())) &&
+    (!category.value || item.category === category.value)
 }).sort((left, right) => {
   const getValue = (item: RegisterDefinition): string => {
     switch (sortBy.value) {
@@ -81,7 +88,7 @@ watch(pageCount, (count) => { page.value = Math.min(page.value, count) })
 
 function trackingCadence(item: RegisterDefinition) {
   const policy = item.collection_settings
-  if (!policy?.enabled) return item.collection_eligible ? 'Not collected' : 'Not eligible for scheduled reads'
+  if (!policy?.enabled) return item.collection_eligible ? 'Available · not collecting' : 'Catalog only · function unvalidated'
   const interval = policy.use_baseline
     ? props.fastIntervalSeconds || 30
     : policy.poll_interval_seconds || 30
@@ -109,13 +116,22 @@ function goToPage(nextPage: number) {
       <div class="section-head">
         <div>
           <h2>Compressor data map</h2>
-          <p class="muted">Select a register to view its definition and configure read-only collection. Only input registers with a defined read function can be scheduled.</p>
+          <p class="muted">All catalog entries are listed. Registers with a supported read function can be added; new additions start off. Collection sends read requests only.</p>
         </div>
+        <button type="button" class="register-add-cta" @click="scope = 'available'">Add a register <span>{{ availableRegisters.length }}</span></button>
+      </div>
+      <div class="register-collection-summary" aria-live="polite">
+        <span><strong>{{ collectedRegisters.length }}</strong> collecting</span>
+        <span><strong>{{ availableRegisters.length }}</strong> available to add</span>
+        <span><strong>{{ pollableRegisters.length }}</strong> pollable in catalog</span>
       </div>
       <div class="toolbar register-filter-toolbar">
         <label class="table-filter">Search<input v-model="search" type="search" placeholder="Name, address, metric" aria-label="Search compressor registers"></label>
         <label class="table-filter">Scope<select v-model="scope">
-          <option value="all">All catalog entries</option>
+          <option value="available">Available to add ({{ availableRegisters.length }})</option>
+          <option value="collected">Currently collecting ({{ collectedRegisters.length }})</option>
+          <option value="pollable">Pollable registers ({{ pollableRegisters.length }})</option>
+          <option value="all">All catalog entries ({{ registers.length }})</option>
           <option value="pilot">Pilot tracked points ({{ pilotTrackedCount }})</option>
         </select></label>
         <label class="table-filter">Category<select v-model="category">
@@ -140,7 +156,7 @@ function goToPage(nextPage: number) {
               <td>{{ item.documented_address ?? item.address ?? '—' }} / {{ item.wire_address ?? '—' }}</td>
               <td>{{ item.function_code }}</td>
               <td>{{ item.unit || '—' }}</td>
-              <td>{{ trackingCadence(item) }}</td>
+              <td class="register-collection-cell"><span>{{ trackingCadence(item) }}</span><button v-if="item.collection_eligible" type="button" class="register-collection-action" @click.stop="emit('configureCollection', item)">{{ item.collection_settings?.enabled ? 'Edit' : 'Add' }}</button></td>
               <td><span class="tag">{{ item.implementation_status || 'provisional' }}</span></td>
             </tr>
           </tbody>

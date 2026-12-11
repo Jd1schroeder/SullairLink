@@ -117,11 +117,14 @@ The baseline poll interval is configured under **Settings → Data collection**.
 Each supported register can use that baseline or an individual poll interval
 from its Registry Explorer details. Existing process/status pilot points use
 the baseline; the seven existing counters keep a 300-second per-register
-override. Newly enabled registers are limited to catalog entries defined as
-read-only input-register reads (Modbus function 4). They are disabled by
-default; confirm controller/model applicability before enabling a catalog
-entry. Enabling many registers at short intervals increases controller
-request volume and local history growth.
+override. Additional collection choices are limited to catalog entries with a
+defined Modbus read function: input-register reads (function 4) and
+holding-register reads (function 3). The application issues read requests only;
+it never writes to controller registers. Additional registers are disabled by
+default; confirm controller/model applicability before enabling one. Catalog
+log entries without a validated read function cannot be scheduled. Enabling
+many registers at short intervals increases controller request volume and local
+history growth.
 
 Polling and recording are separate. A register can save on a timer, on value
 change, or when a trigger condition changes state. A blank save interval uses

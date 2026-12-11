@@ -19,6 +19,7 @@ from sullairlink.collection.collector import (
     CollectorConfig,
     PILOT_TELEMETRY,
     PollingCollector,
+    is_collection_eligible,
     modbus_lock as read_lock,
 )
 from sullairlink.core.config import AppConfig
@@ -129,9 +130,7 @@ def register_library_payload():
                 'trigger_value': 0.0,
             },
         )
-        payload['collection_eligible'] = (
-            register.function_code == 4 and register.access == 'input_read_only'
-        )
+        payload['collection_eligible'] = is_collection_eligible(register)
         payload['value_labels'] = (
             DATABASE.value_labels_for_register(register_key=register.key)
             if register.decoder in (

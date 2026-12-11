@@ -643,17 +643,21 @@ function counterEventValues(event: CounterHistoryEvent) {
   return `${formatCounterValue(event.previous_value)} → ${formatCounterValue(event.current_value)}`
 }
 async function toggleLogging(enabled: boolean) { snapshot.value = await api<Snapshot>('/api/logging', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }) }
-async function openRegister(item: RegisterDefinition) {
+async function openRegister(item: RegisterDefinition, configureCollection = false) {
   selected.value = item
   registerCollectionPolicy.value = item.collection_settings ? { ...item.collection_settings } : {
     enabled: false, use_baseline: true, poll_interval_seconds: null, save_mode: 'timer',
     save_interval_seconds: null, change_threshold: 0, trigger_operator: 'above', trigger_value: 0,
   }
+  if (configureCollection && registerCollectionPolicy.value) registerCollectionPolicy.value.enabled = true
   registerCollectionMessage.value = ''
   displayNameInput.value = registerDisplayName(item)
   displayNameEditing.value = false
   displayNameMessage.value = ''
   await refreshRegisterPreview(item)
+}
+function configureRegisterCollection(item: RegisterDefinition) {
+  void openRegister(item, true)
 }
 async function saveRegisterCollectionPolicy() {
   if (!selected.value || !registerCollectionPolicy.value) return
@@ -820,6 +824,7 @@ onBeforeUnmount(() => {
         :display-names="operatorLabels"
         :fast-interval-seconds="settings.collection.fast_interval_seconds"
         @select="openRegister"
+        @configure-collection="configureRegisterCollection"
       />
       <DriveDiagnostics
         v-if="view === 'drive'"
