@@ -8,7 +8,7 @@ import type { Observation } from '../api'
 
 echarts.use([LineChart, DataZoomComponent, GridComponent, TooltipComponent, SVGRenderer])
 
-const props = defineProps<{ observations: Observation[]; loading?: boolean; unit?: string; temperatureUnit?: string; timeZone?: string }>()
+const props = defineProps<{ observations: Observation[]; loading?: boolean; unit?: string; temperatureUnit?: string; timeZone?: string; timeFormat?: string }>()
 const host = ref<HTMLElement | null>(null)
 let chart: echarts.ECharts | null = null
 let resizeObserver: ResizeObserver | null = null
@@ -30,11 +30,13 @@ function formatChartTime(value: unknown) {
   const timestamp = typeof value === 'number' ? value : new Date(String(value)).getTime()
   if (!Number.isFinite(timestamp)) return String(value ?? '')
   try {
+    // Chart axis, zoom labels, and tooltips all use the same selected hour cycle.
     return new Intl.DateTimeFormat(undefined, {
       timeZone: props.timeZone || 'UTC', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+      hourCycle: props.timeFormat === '24h' ? 'h23' : 'h12',
     }).format(timestamp)
   } catch {
-    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(timestamp)
+    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hourCycle: props.timeFormat === '24h' ? 'h23' : 'h12' }).format(timestamp)
   }
 }
 function formatTooltip(params: unknown, unit: string) {
@@ -119,7 +121,7 @@ onMounted(async () => {
   if (host.value) resizeObserver.observe(host.value)
   window.addEventListener('resize', resize)
 })
-watch(() => [props.observations, props.unit, props.temperatureUnit, props.timeZone], renderChart, { deep: true })
+watch(() => [props.observations, props.unit, props.temperatureUnit, props.timeZone, props.timeFormat], renderChart, { deep: true })
 onBeforeUnmount(() => { window.removeEventListener('resize', resize); resizeObserver?.disconnect(); chart?.dispose(); chart = null })
 </script>
 <template><div ref="host" class="trend-chart"><div v-if="!observations.length" class="empty">{{ loading ? 'Loading trend…' : 'No recorded history for this register yet.' }}</div></div></template>

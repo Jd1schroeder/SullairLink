@@ -31,6 +31,7 @@ const props = defineProps<{
   registers: RegisterDefinition[]
   displayNames: Record<string, string>
   timeZone: string
+  timeFormat: string
 }>()
 
 const readings = ref<Record<string, DriveReading>>({})
@@ -80,13 +81,15 @@ function formatReadTime(value: string | null | undefined) {
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return 'Read time unavailable'
   try {
+    // Diagnostic register read times follow the dashboard's shared clock preference.
     return new Intl.DateTimeFormat(undefined, {
       dateStyle: 'medium',
       timeStyle: 'medium',
       timeZone: props.timeZone,
+      hourCycle: props.timeFormat === '24h' ? 'h23' : 'h12',
     }).format(date)
   } catch {
-    return date.toLocaleString()
+    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium', hourCycle: props.timeFormat === '24h' ? 'h23' : 'h12' }).format(date)
   }
 }
 

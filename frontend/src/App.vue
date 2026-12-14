@@ -80,7 +80,8 @@ const settingsLoading = ref(false)
 const settingsMessage = ref('')
 const settingsSection = ref<SettingsSection>(initialHash === 'delivery' ? 'delivery' : initialHash === 'updates' ? 'updates' : initialHash === 'ingestion' ? 'ingestion' : 'equipment')
 const identityForm = ref({ name: '', model: '', serial_number: '' })
-const displaySettings = ref({ unitSystem: 'imperial', temperatureUnit: 'F', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, precision: 2, staleSeconds: 15, startupView: 'overview' })
+// Keep the display clock preference with the other browser-local display settings.
+const displaySettings = ref({ unitSystem: 'imperial', temperatureUnit: 'F', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, timeFormat: '12h', precision: 2, staleSeconds: 15, startupView: 'overview' })
 const alarmSettings = ref({ communicationDelaySeconds: 10, bannerEnabled: true })
 const discreteCollectionDecoders = new Set([
   'bitfield', 'mode_code', 'language', 'pressure_units', 'temperature_units',
@@ -156,7 +157,15 @@ const controllerClockParts = computed(() => {
   const value = controllerClock.value?.controller_time
   if (!value) return { time: '—', date: 'No valid clock reading' }
   const [date = '', time = ''] = value.split(' ')
-  return { time: time.slice(0, 5) || '—', date: date || 'Date unavailable' }
+  const [hourText = '', minute = ''] = time.split(':')
+  const hour = Number(hourText)
+  // Controller time is a local wall clock with no timezone metadata, so format it without converting zones.
+  const formattedTime = displaySettings.value.timeFormat === '24h'
+    ? time.slice(0, 5)
+    : Number.isInteger(hour) && hour >= 0 && hour <= 23
+      ? `${String(hour % 12 || 12).padStart(2, '0')}:${minute} ${hour >= 12 ? 'PM' : 'AM'}`
+      : time.slice(0, 5)
+  return { time: formattedTime || '—', date: date || 'Date unavailable' }
 })
 const controllerClockAgeSeconds = computed(() => {
   const capturedAt = controllerClock.value?.captured_at_utc
@@ -353,6 +362,7 @@ function formatTimestamp(value: unknown) {
   const options: Intl.DateTimeFormatOptions = {
     year: 'numeric', month: 'short', day: 'numeric',
     hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+    hourCycle: displaySettings.value.timeFormat === '24h' ? 'h23' : 'h12',
   }
   try {
     return new Intl.DateTimeFormat('en-US', { ...options, timeZone: displaySettings.value.timeZone }).format(date)
@@ -578,6 +588,7 @@ async function purgeAllHistory() {
 }
 function saveDisplaySettings() {
   if (!isValidTimeZone(displaySettings.value.timeZone)) displaySettings.value.timeZone = systemTimeZone
+  if (displaySettings.value.timeFormat !== '12h' && displaySettings.value.timeFormat !== '24h') displaySettings.value.timeFormat = '12h'
   localStorage.setItem('sullairlink.display', JSON.stringify(displaySettings.value))
   settingsMessage.value = 'Display preferences saved on this browser.'
 }
@@ -808,6 +819,8 @@ onMounted(() => {
   try {
     const savedDisplay = JSON.parse(localStorage.getItem('sullairlink.display') || '{}')
     displaySettings.value = { ...displaySettings.value, ...savedDisplay }
+    // Ignore stale or manually edited values so every formatter receives a supported hour cycle.
+    if (displaySettings.value.timeFormat !== '12h' && displaySettings.value.timeFormat !== '24h') displaySettings.value.timeFormat = '12h'
     if (!isValidTimeZone(displaySettings.value.timeZone)) displaySettings.value.timeZone = systemTimeZone
     else if (!timeZoneIds.value.includes(displaySettings.value.timeZone)) timeZoneIds.value.push(displaySettings.value.timeZone)
     alarmSettings.value = { ...alarmSettings.value, ...JSON.parse(localStorage.getItem('sullairlink.alarm') || '{}') }
@@ -866,12 +879,14 @@ onBeforeUnmount(() => {
         :registers="catalog.registers"
         :display-names="operatorLabels"
         :time-zone="displaySettings.timeZone"
+        :time-format="displaySettings.timeFormat"
       />
       <SequenceDiagnostics
         v-if="view === 'sequence'"
         :registers="catalog.registers"
         :display-names="operatorLabels"
         :time-zone="displaySettings.timeZone"
+        :time-format="displaySettings.timeFormat"
       />
       <section v-if="view === 'alarms'"><div class="card"><div class="section-head"><div><div class="eyebrow">Current status</div><h2>Active abnormal conditions</h2></div><span class="pill" :class="alarmItems.length ? 'alarm' : 'ok'">{{ alarmItems.length ? `${alarmItems.length} active` : 'No active warnings, faults, or communication failures' }}</span></div><p class="muted alarm-summary-context">Current process/status sample: {{ processPollTime ? formatTimestamp(processPollTime) : 'not available' }} · {{ connectionStatus.label }}</p><div v-if="alarmItems.length" class="alarm-list"><div v-for="item in alarmItems" :key="`${item.title}:${item.detail}`" class="alarm-row" :class="item.severity"><span class="alarm-symbol"><CircleAlert v-if="item.severity === 'critical'" :size="16" :stroke-width="2" aria-hidden="true" /><TriangleAlert v-else :size="16" :stroke-width="2" aria-hidden="true" /></span><div class="alarm-row-content"><strong>{{ item.title }}</strong><p>{{ item.detail }}</p><small>Confirm the current controller and source reading before taking action.</small><button v-if="item.severity === 'critical'" type="button" class="alarm-source-link" @click="setView('events')">Review fault transitions</button><button v-else-if="item.registerKey" type="button" class="alarm-source-link" @click="openRegister(catalog.registers.find((register) => register.key === item.registerKey)!)">Open source register</button></div></div></div><div v-else class="empty"><h3>Normal monitoring state</h3><p>No controller fault or communication failure is currently reported.</p></div></div></section>
       <section v-if="view === 'overview'">
@@ -929,7 +944,7 @@ onBeforeUnmount(() => {
             <div class="trend-summary"><span class="pill">{{ trendDisplayUnit }}</span><span class="muted">{{ historyResolutionLabel }}</span></div>
           </div>
           <div v-if="historyError" class="notice" role="alert">{{ historyError }}</div>
-          <TrendChart :observations="history" :loading="historyLoading" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" :time-zone="displaySettings.timeZone" />
+          <TrendChart :observations="history" :loading="historyLoading" :unit="trendDefinition?.unit" :temperature-unit="displaySettings.temperatureUnit" :time-zone="displaySettings.timeZone" :time-format="displaySettings.timeFormat" />
           <p class="muted trend-gap-note">Shading shows the contributing minimum to maximum; interval averages are placed at the midpoint of their represented time span. Counter trends use the last valid sample in each display bucket. Line breaks mark counter resets, rollovers, invalid reads, offline polls, or gaps longer than {{ historyGapThresholdSeconds ? `${formatDuration(historyGapThresholdSeconds)} (${(historyGapThresholdSeconds / 60).toFixed(1)} minutes)` : 'the expected interval' }}. No values are interpolated.</p>
           <section v-if="trendDefinition?.category === 'minute_meters_and_counters'" class="counter-history-card" aria-labelledby="counter-history-heading">
             <div class="section-head"><div><h3 id="counter-history-heading">Counter events</h3><p class="muted">Decreases are recorded as discontinuities, not usage. A possible controller replacement is inferred from simultaneous counter decreases and cannot be confirmed from these registers alone.</p></div><span class="pill">{{ counterHistoryEvents.length.toLocaleString() }} events</span></div>
@@ -1103,6 +1118,7 @@ onBeforeUnmount(() => {
               <label>Units<select v-model="displaySettings.unitSystem"><option value="imperial">Imperial</option><option value="metric">Metric</option></select></label>
               <label>Temperature<select v-model="displaySettings.temperatureUnit"><option value="F">Fahrenheit (F)</option><option value="C">Celsius (C)</option></select></label>
               <label>Time zone<select v-model="displaySettings.timeZone"><optgroup v-for="group in timeZoneGroups" :key="group.region" :label="group.region"><option v-for="zone in group.zones" :key="zone" :value="zone">{{ zone }}</option></optgroup></select></label>
+              <label>Time format<select v-model="displaySettings.timeFormat"><option value="12h">12-hour (AM/PM)</option><option value="24h">24-hour</option></select></label>
               <label>Decimal precision<input v-model.number="displaySettings.precision" type="number" min="0" max="4"></label>
               <label>Stale-data threshold (seconds)<input v-model.number="displaySettings.staleSeconds" type="number" min="5" max="300"></label>
               <label>Startup page<select v-model="displaySettings.startupView"><option v-for="item in views" :key="item" :value="item">{{ pageInfo[item][0] }}</option></select></label>
