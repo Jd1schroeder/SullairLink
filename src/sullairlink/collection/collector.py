@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import json
 import threading
 import time
 import math
@@ -13,6 +14,7 @@ from typing import Any, Callable, Literal
 from pymodbus.client import ModbusTcpClient
 
 from sullairlink.registers.catalog import RegisterDefinition, get_register
+from sullairlink.collection.ingestion_policy import IngestionPauseGuard, IngestionPausePolicy
 from sullairlink.storage.database import RegisterObservation, SullairDatabase, utc_now
 
 
@@ -140,6 +142,7 @@ class PollingCollector:
         self._last_history_connection_state: dict[str, bool] = {}
         self._last_retention_purge_at = 0.0
         self._last_export_purge_at = 0.0
+        self._ingestion_guard = IngestionPauseGuard()
         self._register_settings: dict[str, dict[str, Any]] = {}
         self._register_policy_resets: set[str] = set()
         self._next_register_poll_at: dict[str, float] = {}
@@ -168,11 +171,18 @@ class PollingCollector:
                 "history_interval_seconds": self.config.history_interval_seconds,
                 "history_raw_days": self.config.history_raw_days,
             },
+            "ingestion": {"paused": False, "reason": None},
         }
 
     def prepare_storage(self) -> None:
         self.database.initialize()
         saved_settings = self.database.collection_settings()
+        # Load the adjustable pause policy with the other Pi-local collection settings.
+        try:
+            pause_policy = json.loads(saved_settings.get("ingestion_pause_policy", "{}"))
+            self._ingestion_guard.update_policy(IngestionPausePolicy.from_value(pause_policy))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            self._ingestion_guard.update_policy(IngestionPausePolicy())
         if saved_settings:
             self.set_collection_settings(
                 fast_interval_seconds=float(saved_settings.get("fast_interval_seconds", self.config.fast_interval_seconds)),
@@ -295,6 +305,35 @@ class PollingCollector:
             result.update({key: dict(value) for key, value in self._register_settings.items()})
         return result
 
+    def ingestion_pause_policy(self) -> dict[str, Any]:
+        """Return the active adjustable ingestion pause policy."""
+        return self._ingestion_guard.policy.to_dict()
+
+    def set_ingestion_pause_policy(self, submitted: dict[str, Any]) -> dict[str, Any]:
+        """Validate, persist, and apply the configurable pause conditions."""
+        policy = IngestionPausePolicy.from_value(submitted)
+        for condition in policy.conditions:
+            definition = get_register(condition.register_key)
+            if (
+                not is_collection_eligible(definition)
+                or definition.function_code != 4
+                or definition.category not in {"analog_input", "machine_status"}
+            ):
+                raise ValueError(
+                    "Pause conditions require a readable analog or machine-status register"
+                )
+        self.database.save_collection_settings({
+            "ingestion_pause_policy": json.dumps(policy.to_dict(), separators=(",", ":")),
+        })
+        self._ingestion_guard.update_policy(policy)
+        with self._snapshot_lock:
+            self._snapshot["ingestion"] = {
+                "paused": self._ingestion_guard.paused,
+                "reason": self._ingestion_guard.reason,
+            }
+        self._schedule_reset_event.set()
+        return policy.to_dict()
+
     def set_register_collection_settings(
         self, register_key: str, submitted: dict[str, Any]
     ) -> dict[str, Any]:
@@ -386,10 +425,35 @@ class PollingCollector:
             now = time.monotonic()
             settings = self.collection_settings()
             configured = self.register_collection_settings()
+            # Pause-condition registers remain scheduled so the guard can detect recovery.
+            active_conditions = (
+                self._ingestion_guard.policy.conditions
+                if self._ingestion_guard.policy.enabled else ()
+            )
+            for condition in active_conditions:
+                poll_policy = configured.setdefault(condition.register_key, {
+                    "enabled": True,
+                    "use_baseline": True,
+                    "poll_interval_seconds": None,
+                    "save_mode": "timer",
+                    "save_interval_seconds": None,
+                    "change_threshold": 0.0,
+                    "trigger_operator": "above",
+                    "trigger_value": 0.0,
+                })
+                poll_policy["enabled"] = True
+                # Sample all condition inputs together at the same baseline cadence.
+                poll_policy["use_baseline"] = True
+                poll_policy["poll_interval_seconds"] = None
             due_by_group: dict[str, list[Field]] = {"fast": [], "counters": []}
             next_due = now + 60.0
+            pause_monitor_keys = {
+                condition.register_key for condition in self._ingestion_guard.policy.conditions
+            }
             for register_key, policy in configured.items():
                 if not policy["enabled"]:
+                    continue
+                if self._ingestion_guard.paused and register_key not in pause_monitor_keys:
                     continue
                 try:
                     definition = get_register(register_key)
@@ -737,13 +801,27 @@ class PollingCollector:
         register_key = register_key or definition.key
         decoded = definition.decode(raw_words)
         value = raw_words[0] if isinstance(decoded, dict) else decoded
+        status = "ok"
+        error_code = None
+        error_text = None
+        # STS analog pressure words are scaled by 1/16. 0xFFFF therefore
+        # decodes to 4095.9375 PSIG, outside any plausible instrument range;
+        # retain both the word and scaled value, but make its quality explicit.
+        if register_key == "network_pressure" and raw_words == [0xFFFF]:
+            status = "invalid"
+            error_code = "raw_register_sentinel"
+            error_text = "Network pressure raw word is 0xFFFF; scaled value is not a valid pressure sample"
         result: dict[str, Any] = {
             "register": definition.address,
             "value": value,
             "unit": definition.unit or "",
             "verified": definition.scale != 1.0,
             "raw": raw_words[0] if definition.width == 1 else raw_words,
+            "status": status,
         }
+        if error_code is not None:
+            result["error_code"] = error_code
+            result["error"] = error_text
         if isinstance(decoded, dict):
             result["decoded"] = decoded
         decoded_text = decoded.get("label") if isinstance(decoded, dict) else None
@@ -756,6 +834,9 @@ class PollingCollector:
             decoded_text=decoded_text,
             decoded_json=decoded if isinstance(decoded, dict) else None,
             unit=definition.unit,
+            status=status,
+            error_code=error_code,
+            error_text=error_text,
             response_ms=response_ms,
         )
         return result, observation
@@ -817,7 +898,7 @@ class PollingCollector:
             if values:
                 self._snapshot["values"].update({
                     key: {**value, "sampled_at_utc": finished,
-                          "status": "error" if value.get("error") else "ok"}
+                          "status": value.get("status", "error" if value.get("error") else "ok")}
                     for key, value in values.items()
                 })
             if counters:
@@ -846,8 +927,53 @@ class PollingCollector:
                 self._snapshot["time"] = finished
                 self._snapshot["error"] = poll_error
             self._snapshot["last_poll_group"] = poll_group
-        recordable = self._recordable_observations(observations)
-        if recordable or not connected:
+        decision = None
+        # Only the fast process poll carries the selected pause-condition registers.
+        if poll_group == "fast":
+            decision = self._ingestion_guard.evaluate(
+                connected=connected,
+                observations=observations,
+            )
+            with self._snapshot_lock:
+                self._snapshot["ingestion"] = {
+                    "paused": decision.paused,
+                    "reason": decision.reason,
+                }
+        # Debounce failed controller polls without emitting repeated offline events.
+        if (
+            not connected
+            and self._ingestion_guard.policy.enabled
+            and self._ingestion_guard.policy.pause_on_controller_unreachable
+            and not (decision and decision.transition == "paused")
+        ):
+            self._purge_history_if_due()
+            self._purge_acknowledged_exports_if_due()
+            return
+        if self._ingestion_guard.paused and not (decision and decision.transition):
+            # While paused, keep polling the monitor inputs but ingest no routine samples.
+            self._purge_history_if_due()
+            self._purge_acknowledged_exports_if_due()
+            return
+
+        if decision is not None and decision.transition == "paused":
+            # Keep only the sample(s) that explain why ingestion paused.
+            condition_keys = {item.register_key for item in self._ingestion_guard.policy.conditions}
+            transition_observations = [
+                item for item in observations if item.register_key in condition_keys
+            ] if connected else []
+            transition_error = poll_error
+            record_error = poll_error or f"Ingestion paused: {decision.reason}"
+        elif decision is not None and decision.transition == "resumed":
+            # Send the first recovered batch with the resume transition.
+            transition_observations = observations
+            transition_error = None
+            record_error = None
+        else:
+            transition_observations = self._recordable_observations(observations)
+            transition_error = poll_error
+            record_error = poll_error
+
+        if transition_observations or not connected or (decision and decision.transition):
             if recording_enabled:
                 self.database.record_poll(
                     compressor_id=self.compressor_id,
@@ -855,21 +981,31 @@ class PollingCollector:
                     poll_group=poll_group,
                     source="scheduled",
                     connection_state="connected" if connected else "offline",
-                    observations=recordable,
+                    observations=transition_observations,
                     started_at_utc=started,
                     finished_at_utc=finished,
-                    error_text=poll_error,
+                    error_text=record_error,
                 )
-            if self.export_enqueue and ((connected and recordable) or not connected):
+            if self.export_enqueue and (
+                (connected and transition_observations)
+                or not connected
+                or (decision and decision.transition)
+            ):
                 try:
                     self.export_enqueue(
                         compressor_id=self.compressor_id,
                         poll_group=poll_group,
                         connection_state="connected" if connected else "offline",
-                        observations=recordable,
+                        observations=transition_observations,
                         started_at_utc=started,
                         finished_at_utc=finished,
-                        error_text=poll_error,
+                        error_text=transition_error,
+                        availability_transition=(
+                            decision.transition if decision is not None else None
+                        ),
+                        availability_reason=(
+                            decision.reason if decision is not None else None
+                        ),
                     )
                 except Exception as exc:
                     with self._snapshot_lock:
@@ -896,7 +1032,9 @@ class PollingCollector:
                 value = observation.raw_words[0] if len(observation.raw_words) == 1 else observation.raw_words
             current = (observation.status, value)
             quality_changed = previous is None or previous[0] != observation.status
-            should_save = quality_changed
+            # Preserve every non-ok observation with its raw words and quality
+            # status so invalid samples remain diagnosable in history/export.
+            should_save = quality_changed or observation.status != "ok"
             mode = policy["save_mode"]
             if observation.status == "ok" and not quality_changed:
                 if mode == "timer":

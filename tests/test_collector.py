@@ -122,6 +122,128 @@ class CollectorTests(unittest.TestCase):
                 (50005, 8, 1),
             ])
 
+    # Preserve the observed word and conversion while exposing bad quality.
+    def test_network_pressure_ffff_is_retained_and_marked_invalid(self):
+        collector = PollingCollector(SullairDatabase(Path('.tmp') / 'unused.sqlite3'))
+        definition = get_register('network_pressure')
+
+        result, observation = collector._decode_live(definition, [0xFFFF], 1)
+
+        self.assertEqual(result['raw'], 0xFFFF)
+        self.assertEqual(result['value'], 4095.9375)
+        self.assertEqual(result['status'], 'invalid')
+        self.assertEqual(observation.raw_words, (0xFFFF,))
+        self.assertEqual(observation.decoded_numeric, 4095.9375)
+        self.assertEqual(observation.status, 'invalid')
+        self.assertEqual(observation.error_code, 'raw_register_sentinel')
+        self.assertEqual(observation.error_text,
+                         'Network pressure raw word is 0xFFFF; scaled value is not a valid pressure sample')
+
+    def test_invalid_network_pressure_is_saved_on_each_poll(self):
+        collector = PollingCollector(SullairDatabase(Path('.tmp') / 'unused.sqlite3'))
+        _result, observation = collector._decode_live(get_register('network_pressure'), [0xFFFF], 1)
+
+        self.assertEqual(collector._recordable_observations([observation]), [observation])
+        self.assertEqual(collector._recordable_observations([observation]), [observation])
+
+    # Paused telemetry should emit entry and recovery only, with no in-between batches.
+    def test_ingestion_pause_exports_only_pause_and_resume_transitions(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(directory / 'sullairlink.sqlite3')
+            exported: list[dict[str, object]] = []
+            collector = PollingCollector(database, export_enqueue=lambda **event: exported.append(event))
+            collector.prepare_storage()
+            collector.set_recording_enabled(False)
+            invalid = RegisterObservation(
+                register_key='network_pressure', raw_words=(0xFFFF,),
+                decoded_numeric=4095.9375, unit='PSIG', status='invalid',
+                error_code='raw_register_sentinel',
+            )
+            good = RegisterObservation(
+                register_key='network_pressure', raw_words=(1600,),
+                decoded_numeric=100.0, unit='PSIG',
+            )
+            other = RegisterObservation(
+                register_key='package_current', raw_words=(5,), decoded_numeric=5.0, unit='A',
+            )
+
+            collector._record_and_update(
+                poll_group='fast', started='2026-12-12T04:00:00Z', connected=True,
+                poll_error=None, observations=[invalid, other],
+            )
+            collector._record_and_update(
+                poll_group='fast', started='2026-12-12T04:00:30Z', connected=True,
+                poll_error=None, observations=[good, other],
+            )
+            collector._record_and_update(
+                poll_group='fast', started='2026-12-12T04:01:00Z', connected=True,
+                poll_error=None, observations=[good, other],
+            )
+
+            self.assertEqual(len(exported), 2)
+            self.assertEqual(exported[0]['availability_transition'], 'paused')
+            self.assertEqual([item.register_key for item in exported[0]['observations']], ['network_pressure'])
+            self.assertEqual(exported[1]['availability_transition'], 'resumed')
+            self.assertTrue(collector.snapshot()['ingestion']['paused'] is False)
+
+    # Verify edits in Settings survive a Pi service restart through SQLite settings.
+    def test_ingestion_pause_policy_persists_and_selects_registers(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(directory / 'sullairlink.sqlite3')
+            collector = PollingCollector(database)
+            collector.prepare_storage()
+            saved = collector.set_ingestion_pause_policy({
+                'enabled': True,
+                'conditions': [{
+                    'register_key': 'package_current',
+                    'operator': 'above',
+                    'value': 140,
+                }],
+                'combine': 'all',
+                'pause_on_controller_unreachable': False,
+                'pause_after_samples': 2,
+                'resume_after_samples': 3,
+            })
+
+            restarted = PollingCollector(database)
+            restarted.prepare_storage()
+
+            self.assertEqual(saved['conditions'][0]['register_key'], 'package_current')
+            self.assertEqual(restarted.ingestion_pause_policy(), saved)
+
+    # A sustained outage produces one loss marker, and recovery produces one resume marker.
+    def test_unreachable_controller_emits_only_transition_events(self):
+        with self.database_fixture() as directory:
+            database = SullairDatabase(directory / 'sullairlink.sqlite3')
+            exported: list[dict[str, object]] = []
+            collector = PollingCollector(database, export_enqueue=lambda **event: exported.append(event))
+            collector.prepare_storage()
+            collector.set_recording_enabled(False)
+            good = RegisterObservation(
+                register_key='network_pressure', raw_words=(1600,),
+                decoded_numeric=100.0, unit='PSIG',
+            )
+
+            for second in (0, 30, 60):
+                captured = (datetime(2026, 12, 12, 4, 0, tzinfo=timezone.utc)
+                            + timedelta(seconds=second)).isoformat().replace('+00:00', 'Z')
+                collector._record_and_update(
+                    poll_group='fast', started=captured,
+                    connected=False, poll_error='TCP connection failed', observations=[],
+                )
+            for second in (90, 120):
+                captured = (datetime(2026, 12, 12, 4, 0, tzinfo=timezone.utc)
+                            + timedelta(seconds=second)).isoformat().replace('+00:00', 'Z')
+                collector._record_and_update(
+                    poll_group='fast', started=captured,
+                    connected=True, poll_error=None, observations=[good],
+                )
+
+            self.assertEqual(len(exported), 2)
+            self.assertEqual(exported[0]['availability_transition'], 'paused')
+            self.assertEqual(exported[0]['availability_reason'], 'controller_unreachable')
+            self.assertEqual(exported[1]['availability_transition'], 'resumed')
+
     def test_counter_poll_does_not_replace_process_status_health(self):
         with self.database_fixture() as directory:
             database = SullairDatabase(directory / 'sullairlink.sqlite3')

@@ -859,6 +859,19 @@ def settings_payload():
     identity = configured_compressor_identity()
     return {
         'collection': COLLECTOR.collection_settings(),
+        # Expose both active conditions and eligible inputs for the Settings page.
+        'ingestion_pause': COLLECTOR.ingestion_pause_policy(),
+        'ingestion_pause_registers': [
+            {
+                'key': register.key,
+                'label': register.description,
+                'unit': register.unit,
+            }
+            for register in ALL_REGISTERS
+            if is_collection_eligible(register)
+            and register.function_code == 4
+            and register.category in {'analog_input', 'machine_status'}
+        ],
         'register_collection': COLLECTOR.register_collection_settings(),
         'connection': {
             'host': CONFIG.compressor_ip,
@@ -1152,6 +1165,18 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(settings.get('recording_enabled'), bool):
                     COLLECTOR.set_recording_enabled(settings['recording_enabled'])
                 payload = json.dumps(settings_payload()).encode('utf-8')
+            elif parsed.path == '/api/ingestion-pause-policy':
+                # Keep policy validation and durable persistence inside the collector.
+                submitted_policy = body.get('policy')
+                if not isinstance(submitted_policy, dict):
+                    self.send_error(400, 'policy must be an object')
+                    return
+                try:
+                    policy = COLLECTOR.set_ingestion_pause_policy(submitted_policy)
+                except (KeyError, ValueError) as error:
+                    self.send_error(400, str(error))
+                    return
+                payload = json.dumps({'policy': policy}).encode('utf-8')
             elif parsed.path == '/api/register-collection-settings':
                 register_key = body.get('register_key')
                 register_settings = body.get('settings')

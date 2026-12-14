@@ -77,6 +77,63 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(payload['event_id'], event_id)
             self.assertEqual(payload['measurements'][0]['register_key'], 'package_discharge_pressure')
 
+    # The receiver must see provenance and invalid quality without losing the decoded observation.
+    def test_invalid_observation_payload_keeps_raw_value_and_quality(self):
+        with self.database_fixture() as directory:
+            database, compressor_id = self.prepared_database(directory)
+            worker = DeliveryWorker(database, config=DeliveryConfig(
+                enabled=True,
+                url='https://example.invalid/telemetry',
+            ))
+            observation = RegisterObservation(
+                register_key='network_pressure',
+                raw_words=(0xFFFF,),
+                decoded_numeric=4095.9375,
+                unit='PSIG',
+                status='invalid',
+                error_code='raw_register_sentinel',
+                error_text='Network pressure raw word is 0xFFFF; scaled value is not a valid pressure sample',
+            )
+            worker.enqueue_poll(
+                compressor_id=compressor_id,
+                poll_group='fast',
+                connection_state='connected',
+                observations=[observation],
+                started_at_utc='2026-12-12T04:02:58.000Z',
+                finished_at_utc='2026-12-12T04:02:58.000Z',
+            )
+
+            payload = json.loads(database.pending_exports()[0]['payload_json'])
+            measurement = payload['measurements'][0]
+            self.assertEqual(measurement['raw_words'], [0xFFFF])
+            self.assertEqual(measurement['decoded_numeric'], 4095.9375)
+            self.assertEqual(measurement['status'], 'invalid')
+            self.assertEqual(measurement['error_code'], 'raw_register_sentinel')
+
+    # Transition-only events must be deliverable even though they contain no measurements.
+    def test_availability_transition_payload_can_be_empty(self):
+        with self.database_fixture() as directory:
+            database, compressor_id = self.prepared_database(directory)
+            worker = DeliveryWorker(database, config=DeliveryConfig(
+                enabled=True,
+                url='https://example.invalid/telemetry',
+            ))
+            worker.enqueue_poll(
+                compressor_id=compressor_id,
+                poll_group='fast',
+                connection_state='connected',
+                observations=[],
+                started_at_utc='2026-12-12T04:02:58.000Z',
+                finished_at_utc='2026-12-12T04:02:58.000Z',
+                availability_transition='resumed',
+                availability_reason='network_pressure',
+            )
+
+            payload = json.loads(database.pending_exports()[0]['payload_json'])
+            self.assertEqual(payload['poll']['availability_transition'], 'resumed')
+            self.assertEqual(payload['poll']['availability_reason'], 'network_pressure')
+            self.assertEqual(payload['measurements'], [])
+
     def test_failed_events_back_off_and_return_when_due(self):
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):

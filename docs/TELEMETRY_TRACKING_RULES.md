@@ -94,14 +94,32 @@ Some deferred points may be useful for targeted troubleshooting or future analys
 - Make missed polls and offline intervals visible to the AI endpoint. A stream of successful values alone must not imply continuous observation.
 - Bound batches by time and size, and confirm endpoint limits before deployment.
 
+### Adjustable ingestion pause
+
+The Pi can pause routine local history and remote telemetry when configured
+register conditions match. The **Settings → Ingestion pause** page stores the
+selected readable analog or machine-status registers, comparison operators,
+condition combination, consecutive pause/resume sample counts, and whether a
+controller communication failure should pause ingestion. The initial defaults
+use invalid network pressure or pressure above 175 PSIG as a pause condition;
+175 PSIG is an operator-provided working assumption, not a vendor limit.
+
+While paused, the collector continues polling only the selected monitor
+registers. It sends one `poll.availability_transition` marker on pause and one
+on resume, and suppresses ordinary measurements between those transitions.
+An unreachable controller is reported as a communication condition; it does
+not by itself prove electrical power loss. Validate conditions against known
+compressor on/off cycles before relying on the resulting interpretation.
+
 ## Current behavior versus proposal
 
 The defaults use a 30-second baseline for process/status points and a
 300-second per-register override for counters. Per-register policies can save
 on a timer, when the value changes, or when a threshold trigger enters/leaves
-its condition. Only selected observations are exported; offline poll events
-remain queued so the endpoint can see communication gaps. See the collection
-policy section in `docs/STORAGE.md`.
+its condition. Configured ingestion pause rules can suppress ordinary
+measurements and emit only pause/resume transitions until the monitored
+registers indicate recovery. See the collection policy section in
+`docs/STORAGE.md`.
 
 The collector now queues periodic 30-second process/status samples, five-minute usage counters, compressor model/serial metadata, and offline poll events when remote export is enabled. No AI behavior or field/HMI validation is included.
 

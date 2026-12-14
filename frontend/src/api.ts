@@ -10,6 +10,8 @@ export type Snapshot = {
   values?: Record<string, { value?: unknown; raw?: unknown; unit?: string; status?: string; sampled_at_utc?: string; decoded?: { label?: string } }>
   counters?: Record<string, { formatted?: string; value?: unknown; raw?: unknown; status?: string; sampled_at_utc?: string }>
   collector?: { running?: boolean; recording_enabled?: boolean; errors?: Record<string, string>; error_at?: string }
+  // Live gate state helps operators understand why routine telemetry is absent.
+  ingestion?: { paused?: boolean; reason?: string | null }
   error?: string | null
 }
 

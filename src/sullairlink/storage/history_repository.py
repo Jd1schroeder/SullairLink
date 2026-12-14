@@ -53,12 +53,13 @@ class HistoryRepository:
         limit = max(1, min(int(limit), 1000))
         candidate_scan_limit = min(100_000, max(limit * 500, limit))
         bucket_expr = "strftime('%Y-%m-%dT%H:%M:%SZ', datetime((CAST(strftime('%s', captured_at_utc) AS INTEGER) / ?) * ?, 'unixepoch'))"
+        # Invalid observations stay stored for diagnosis but never enter numeric rollups.
         with self._connect() as connection:
             candidates = connection.execute(
                 f"""WITH pending_candidates AS (
                     SELECT register_definition_id, {bucket_expr} AS bucket_start_utc
                     FROM register_observations
-                    WHERE compressor_id=? AND decoded_numeric IS NOT NULL
+                    WHERE compressor_id=? AND status='ok' AND decoded_numeric IS NOT NULL
                       AND rollup_complete=0 AND utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?)
                       AND register_definition_id NOT IN (
                         SELECT id FROM register_definitions
@@ -92,18 +93,18 @@ class HistoryRepository:
                     f"""SELECT COUNT(*) AS sample_count,
                                (SELECT decoded_numeric FROM register_observations
                                 WHERE compressor_id=? AND register_definition_id=?
-                                  AND rollup_complete=0 AND decoded_numeric IS NOT NULL
+                                  AND status='ok' AND rollup_complete=0 AND decoded_numeric IS NOT NULL
                                   AND {bucket_expr}=? ORDER BY utc_timestamp_us(captured_at_utc),id LIMIT 1) AS first_numeric,
                                MIN(decoded_numeric) AS minimum_numeric,
                                AVG(decoded_numeric) AS average_numeric,
                                MAX(decoded_numeric) AS maximum_numeric,
                                (SELECT decoded_numeric FROM register_observations
                                 WHERE compressor_id=? AND register_definition_id=?
-                                  AND rollup_complete=0 AND decoded_numeric IS NOT NULL
+                                  AND status='ok' AND rollup_complete=0 AND decoded_numeric IS NOT NULL
                                   AND {bucket_expr}=? ORDER BY utc_timestamp_us(captured_at_utc) DESC,id DESC LIMIT 1) AS last_numeric
                         FROM register_observations
                         WHERE compressor_id=? AND register_definition_id=?
-                          AND rollup_complete=0 AND decoded_numeric IS NOT NULL
+                          AND status='ok' AND rollup_complete=0 AND decoded_numeric IS NOT NULL
                           AND {bucket_expr}=? AND utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?)""",
                     (compressor_id, register_id, bucket_seconds, bucket_seconds, bucket_start,
                      compressor_id, register_id, bucket_seconds, bucket_seconds, bucket_start,
@@ -124,7 +125,7 @@ class HistoryRepository:
                 connection.execute(
                     f"""UPDATE register_observations SET rollup_complete=1
                         WHERE compressor_id=? AND register_definition_id=?
-                          AND rollup_complete=0 AND decoded_numeric IS NOT NULL
+                          AND status='ok' AND rollup_complete=0 AND decoded_numeric IS NOT NULL
                           AND {bucket_expr}=? AND utc_timestamp_us(captured_at_utc) < utc_timestamp_us(?)""",
                     (compressor_id, register_id, bucket_seconds, bucket_seconds,
                      bucket_start, before_utc),
@@ -318,6 +319,8 @@ class HistoryRepository:
                         o.register_definition_id
                     FROM register_observations o
                     WHERE o.compressor_id=?
+                      -- Bad-quality numeric values must not appear as trend points.
+                      AND o.status='ok'
                       AND o.decoded_numeric IS NOT NULL
                       AND (o.rollup_complete=0 OR NOT EXISTS (
                         SELECT 1 FROM metric_rollups r
@@ -669,7 +672,7 @@ class HistoryRepository:
                 SELECT d.register_key, COUNT(*) AS sample_count
                 FROM register_observations o
                 JOIN register_definitions d ON d.id=o.register_definition_id
-                WHERE o.compressor_id=? AND o.decoded_numeric IS NOT NULL
+                WHERE o.compressor_id=? AND o.status='ok' AND o.decoded_numeric IS NOT NULL
                   AND (o.rollup_complete=0 OR NOT EXISTS (
                     SELECT 1 FROM metric_rollups r
                     WHERE r.compressor_id=o.compressor_id

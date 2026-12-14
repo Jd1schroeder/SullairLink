@@ -128,6 +128,15 @@ for retry, so monitor available disk space and queue health. Offline poll
 events have an empty `measurements` list and include the poll error and
 connection state.
 
+When ingestion pause rules are enabled, the collector continues polling only
+the selected monitor registers during a pause. It emits a single event with
+`poll.availability_transition` set to `paused`, suppresses ordinary telemetry
+while paused, and emits another transition event with the value `resumed` when
+the configured recovery samples qualify. `poll.availability_reason` contains
+the configured condition or communication state that caused the transition.
+Supabase integrations that need these markers in a queryable column should
+preserve the optional poll fields when mapping the incoming event.
+
 ## Supabase pilot ingestion contract
 
 SullairLink sends its existing `sullairlink.export.v1` batch envelope to a

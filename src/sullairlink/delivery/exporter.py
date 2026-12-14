@@ -242,13 +242,16 @@ class DeliveryWorker:
         started_at_utc: str,
         finished_at_utc: str,
         error_text: str | None = None,
+        availability_transition: str | None = None,
+        availability_reason: str | None = None,
     ) -> str | None:
         """Queue one idempotent, versioned envelope for a completed poll."""
 
         if not self.config.enabled or not self.config.url:
             return None
         observations = tuple(observations)
-        if not observations and connection_state == "connected":
+        # Empty connected batches are normally omitted, except pause/resume markers.
+        if not observations and connection_state == "connected" and availability_transition is None:
             return None
         compressor = self.database.compressor_identity(compressor_id)
         event_seed = f"{compressor_id}:{poll_group}:{finished_at_utc}"
@@ -283,6 +286,10 @@ class DeliveryWorker:
                 for observation in observations
             ],
         }
+        # Optional gate metadata distinguishes transition events without changing routine payloads.
+        if availability_transition is not None:
+            payload["poll"]["availability_transition"] = availability_transition
+            payload["poll"]["availability_reason"] = availability_reason
         self.database.enqueue_export(
             event_id=event_id,
             compressor_id=compressor_id,

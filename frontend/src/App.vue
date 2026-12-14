@@ -12,7 +12,8 @@ import { useSoftwareUpdates } from './composables/useSoftwareUpdates'
 const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
 
 type View = 'overview' | 'alarms' | 'trends' | 'events' | 'sequence' | 'drive' | 'registers' | 'settings'
-type SettingsSection = 'equipment' | 'collection' | 'display' | 'alarms' | 'delivery' | 'updates'
+// Settings sections remain independently navigable, including the adjustable ingestion gate.
+type SettingsSection = 'equipment' | 'collection' | 'ingestion' | 'display' | 'alarms' | 'delivery' | 'updates'
 type ControllerClockPayload = {
   connected?: boolean
   controller_time?: string | null
@@ -25,13 +26,15 @@ const views: View[] = [...primaryViews, ...diagnosticViews, 'settings']
 const settingsSections: { key: SettingsSection; label: string }[] = [
   { key: 'equipment', label: 'Equipment' },
   { key: 'collection', label: 'Data collection' },
+  // Keep availability policy beside collection controls so operators can find it quickly.
+  { key: 'ingestion', label: 'Ingestion pause' },
   { key: 'display', label: 'Display' },
   { key: 'alarms', label: 'Alarms' },
   { key: 'delivery', label: 'Data export' },
   { key: 'updates', label: 'Software update' },
 ]
 const initialHash = location.hash.slice(1)
-const view = ref<View>(initialHash === 'delivery' || initialHash === 'updates' || initialHash === 'identity' ? 'settings' : views.includes(initialHash as View) ? initialHash as View : 'overview')
+const view = ref<View>(initialHash === 'delivery' || initialHash === 'updates' || initialHash === 'identity' || initialHash === 'ingestion' ? 'settings' : views.includes(initialHash as View) ? initialHash as View : 'overview')
 const snapshot = ref<Snapshot>({})
 const catalog = ref<Catalog>({ registers: [] })
 const delivery = ref<DeliveryStatus>({})
@@ -61,10 +64,21 @@ const loading = ref(false)
 const previewLoading = ref(false)
 const dataError = ref('')
 const liveReadError = ref('')
-const settings = ref<Record<string, any>>({ collection: {}, connection: {}, database: {}, limits: {} })
+// Seed the editor so the page remains renderable before the persisted settings request completes.
+const settings = ref<Record<string, any>>({
+  collection: {},
+  ingestion_pause: {
+    enabled: true, conditions: [
+      { register_key: 'network_pressure', operator: 'invalid', value: null },
+      { register_key: 'network_pressure', operator: 'above', value: 175 },
+    ], combine: 'any', pause_on_controller_unreachable: true,
+    pause_after_samples: 1, resume_after_samples: 2,
+  },
+  ingestion_pause_registers: [], connection: {}, database: {}, limits: {},
+})
 const settingsLoading = ref(false)
 const settingsMessage = ref('')
-const settingsSection = ref<SettingsSection>(initialHash === 'delivery' ? 'delivery' : initialHash === 'updates' ? 'updates' : 'equipment')
+const settingsSection = ref<SettingsSection>(initialHash === 'delivery' ? 'delivery' : initialHash === 'updates' ? 'updates' : initialHash === 'ingestion' ? 'ingestion' : 'equipment')
 const identityForm = ref({ name: '', model: '', serial_number: '' })
 const displaySettings = ref({ unitSystem: 'imperial', temperatureUnit: 'F', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, precision: 2, staleSeconds: 15, startupView: 'overview' })
 const alarmSettings = ref({ communicationDelaySeconds: 10, bannerEnabled: true })
@@ -304,6 +318,26 @@ function openSettingsSection(section: SettingsSection) {
   const updatePageWasVisible = updatePageVisible.value
   settingsSection.value = section
   setView('settings', section === 'updates' && updatePageWasVisible)
+}
+// Keep the pause policy editable as structured condition rows, matching the backend policy model.
+function addIngestionCondition() {
+  settings.value.ingestion_pause.conditions.push({ register_key: 'network_pressure', operator: 'invalid', value: null })
+}
+function removeIngestionCondition(index: number) {
+  settings.value.ingestion_pause.conditions.splice(index, 1)
+}
+async function saveIngestionPausePolicy() {
+  settingsLoading.value = true
+  settingsMessage.value = ''
+  try {
+    const result = await api<{ policy: Record<string, any> }>('/api/ingestion-pause-policy', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policy: settings.value.ingestion_pause }),
+    })
+    settings.value.ingestion_pause = result.policy
+    settingsMessage.value = 'Ingestion pause rules saved and applied on this Pi.'
+    snapshot.value = await api<Snapshot>('/api/read')
+  } catch (error) { settingsMessage.value = String(error) } finally { settingsLoading.value = false }
 }
 function openTrend(item: RegisterDefinition) {
   const trendsAlreadyVisible = view.value === 'trends'
@@ -751,7 +785,7 @@ function handleHashChange() {
     location.hash = 'settings'
     return
   }
-  if (requested === 'delivery' || requested === 'updates') {
+  if (requested === 'ingestion' || requested === 'delivery' || requested === 'updates') {
     const updatePageWasVisible = updatePageVisible.value
     settingsSection.value = requested
     view.value = 'settings'
@@ -778,6 +812,7 @@ onMounted(() => {
     else if (!timeZoneIds.value.includes(displaySettings.value.timeZone)) timeZoneIds.value.push(displaySettings.value.timeZone)
     alarmSettings.value = { ...alarmSettings.value, ...JSON.parse(localStorage.getItem('sullairlink.alarm') || '{}') }
   } catch {}
+  // Preserve legacy deep links while allowing the new policy page to open directly.
   if (initialHash === 'delivery' || initialHash === 'updates' || initialHash === 'identity') location.hash = 'settings'
   if (initialHash === 'diagnostics') location.hash = 'overview'
   window.addEventListener('hashchange', handleHashChange)
@@ -1007,6 +1042,57 @@ onBeforeUnmount(() => {
                 <button class="danger-action" @click="purgeAllHistory">Purge all local history</button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- These editable rows are the actual pause inputs; defaults remain adjustable as field evidence accumulates. -->
+        <div v-else-if="settingsSection === 'ingestion'" class="settings-grid">
+          <div class="card">
+            <h2>Ingestion pause rules</h2>
+            <p class="muted">When a rule matches, the Pi stops storing and exporting routine measurements. It continues polling only the selected registers to detect recovery. Pause and resume are sent as transition events.</p>
+            <label class="switch inline-toggle"><span>Enable pause rules</span><input v-model="settings.ingestion_pause.enabled" type="checkbox" role="switch"></label>
+            <div class="form-grid">
+              <label>Pause when
+                <select v-model="settings.ingestion_pause.combine"><option value="any">Any condition matches</option><option value="all">All conditions match</option></select>
+              </label>
+              <label>Pause after matching samples<input v-model.number="settings.ingestion_pause.pause_after_samples" type="number" min="1" max="100"></label>
+              <label>Resume after clear samples<input v-model.number="settings.ingestion_pause.resume_after_samples" type="number" min="1" max="100"></label>
+            </div>
+            <label class="switch inline-toggle"><span>Pause when controller cannot be reached</span><input v-model="settings.ingestion_pause.pause_on_controller_unreachable" type="checkbox" role="switch"></label>
+            <div v-for="(condition, index) in settings.ingestion_pause.conditions" :key="index" class="ingestion-condition card">
+              <div class="form-grid">
+                <label>Register
+                  <select v-model="condition.register_key">
+                    <option v-for="register in settings.ingestion_pause_registers" :key="register.key" :value="register.key">{{ register.label }} ({{ register.key }}){{ register.unit ? ` · ${register.unit}` : '' }}</option>
+                  </select>
+                </label>
+                <label>Condition
+                  <select v-model="condition.operator">
+                    <option value="invalid">Reading is invalid</option>
+                    <option value="above">Value is above</option>
+                    <option value="at_or_above">Value is at or above</option>
+                    <option value="below">Value is below</option>
+                    <option value="at_or_below">Value is at or below</option>
+                    <option value="equals">Value equals</option>
+                    <option value="raw_equals">Raw register equals</option>
+                  </select>
+                </label>
+                <label v-if="condition.operator !== 'invalid'">Threshold<input v-model.number="condition.value" type="number" step="any"></label>
+              </div>
+              <button type="button" class="secondary-action" :disabled="settings.ingestion_pause.conditions.length <= 1" @click="removeIngestionCondition(index)">Remove condition</button>
+            </div>
+            <div class="toolbar">
+              <button type="button" class="secondary-action" @click="addIngestionCondition">Add condition</button>
+              <button :disabled="settingsLoading" @click="saveIngestionPausePolicy">{{ settingsLoading ? 'Saving...' : 'Save pause rules' }}</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Current ingestion state</h2>
+            <div class="kv">
+              <div><small>Routine ingestion</small><strong>{{ snapshot.ingestion?.paused ? 'Paused' : 'Active' }}</strong></div>
+              <div><small>Reason</small><strong>{{ snapshot.ingestion?.reason || 'No pause condition active' }}</strong></div>
+            </div>
+            <p class="muted">A pressure limit is an operational assumption, not a verified Sullair trip point. Use a few known on/off cycles to tune the selected register and thresholds.</p>
           </div>
         </div>
 

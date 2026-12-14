@@ -1153,6 +1153,13 @@ section[v-if="view === 'alarms'"] .section-head .pill {
 .settings-grid .card h2 {
   margin-top: 0;
 }
+/* Give each editable pause rule a clear boundary within the larger settings card. */
+.ingestion-condition {
+  margin: 12px 0;
+}
+.ingestion-condition .form-grid {
+  margin-top: 0;
+}
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
