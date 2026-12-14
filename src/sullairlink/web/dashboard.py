@@ -222,21 +222,19 @@ def register_preview_payload(identifier):
 
 
 def controller_clock_payload():
-    """Read the STS real-time clock block once without recording telemetry."""
+    """Read documented packed STS clock input registers without recording telemetry."""
 
-    field_keys = (
-        'clock_millisecond', 'clock_second', 'clock_minute', 'clock_hour',
-        'clock_day', 'clock_month', 'clock_year',
-    )
+    # Use the documented CLOCK_YMD/HM/SF input block instead of the inferred holding-clock layout.
+    field_keys = ('clock_ymd', 'clock_hm', 'clock_sf')
     definitions = [get_register(key) for key in field_keys]
     first = definitions[0]
     if (
-        first.function_code != 3
-        or any(item.function_code != 3 or item.width != 1 for item in definitions)
+        first.function_code != 4
+        or any(item.function_code != 4 or item.width != 1 for item in definitions)
         or [item.wire_address for item in definitions]
         != list(range(first.wire_address, first.wire_address + len(definitions)))
     ):
-        return {'connected': False, 'error': 'Clock register block is not a validated contiguous read.'}
+        return {'connected': False, 'error': 'Documented clock input registers are not a contiguous read.'}
 
     output = {
         'connected': False,
@@ -254,38 +252,53 @@ def controller_clock_payload():
             if not client.connect():
                 output['error'] = 'TCP connection failed'
                 return output
-            response = client.read_holding_registers(
+            response = client.read_input_registers(
                 address=first.wire_address,
                 count=len(definitions),
                 device_id=CONFIG.device_id,
             )
             if response.isError() or len(response.registers) != len(definitions):
                 output['connected'] = True
-                output['error'] = 'Clock register read returned an error or short response.'
+                output['error'] = 'Clock input-register read returned an error or short response.'
                 return output
 
-            values = {item.key: int(raw) for item, raw in zip(definitions, response.registers)}
+            raw_values = {item.key: int(raw) for item, raw in zip(definitions, response.registers)}
+            values = {
+                item.key: item.decode([raw_values[item.key]])
+                for item in definitions
+            }
             captured_at = datetime.now(timezone.utc)
             output.update({
                 'connected': True,
                 'captured_at_utc': captured_at.isoformat(timespec='seconds'),
+                'raw_registers': raw_values,
+                'decoded_registers': values,
             })
 
-            year = values['clock_year']
-            month = values['clock_month']
-            day = values['clock_day']
-            hour = values['clock_hour']
-            minute = values['clock_minute']
-            second = values['clock_second']
-            if not 1980 <= year <= 2100:
-                output['error'] = 'Clock year is outside the supported range (1980–2100).'
+            # The catalog decoders unpack the documented year/month/day and hour/minute/second bit fields.
+            date_fields = values['clock_ymd']
+            time_fields = values['clock_hm']
+            second_fields = values['clock_sf']
+            if (
+                not isinstance(date_fields, dict)
+                or not isinstance(time_fields, dict)
+                or not isinstance(second_fields, dict)
+            ):
+                output['error'] = 'Clock registers did not decode to structured date/time fields.'
+                return output
+            try:
+                controller_time = datetime(
+                    int(date_fields['year']),
+                    int(date_fields['month']),
+                    int(date_fields['day']),
+                    int(time_fields['hour']),
+                    int(time_fields['minute']),
+                    int(second_fields['second']),
+                )
+            except (KeyError, TypeError, ValueError):
+                output['error'] = 'Clock fields do not form a valid date and time.'
             else:
-                try:
-                    controller_time = datetime(year, month, day, hour, minute, second)
-                except ValueError:
-                    output['error'] = 'Clock fields do not form a valid date and time.'
-                else:
-                    output['controller_time'] = controller_time.isoformat(sep=' ')
+                output['controller_time'] = controller_time.isoformat(sep=' ')
             return output
         except Exception as exc:
             output['error'] = f'{type(exc).__name__}: {exc}'

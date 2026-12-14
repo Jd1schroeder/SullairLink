@@ -16,6 +16,43 @@ from sullairlink.web.dashboard import (
 
 
 class DashboardUiTests(unittest.TestCase):
+    # Verify the sidebar reads the documented contiguous input clock block and decodes it.
+    def test_controller_clock_uses_packed_input_registers(self):
+        class ClockResponse:
+            registers = [
+                ((2026 - 1980) << 9) | (12 << 5) | 14,
+                (14 << 6) | 30,
+                (42 << 10) | 17,
+            ]
+
+            def isError(self):
+                return False
+
+        class ClockClient:
+            def __init__(self, **_kwargs):
+                self.read_args = None
+
+            def connect(self):
+                return True
+
+            def read_input_registers(self, **kwargs):
+                self.read_args = kwargs
+                return ClockResponse()
+
+            def close(self):
+                pass
+
+        client = ClockClient()
+        with patch.object(dashboard, 'ModbusTcpClient', return_value=client):
+            payload = dashboard.controller_clock_payload()
+
+        self.assertTrue(payload['connected'])
+        self.assertEqual(payload['controller_time'], '2026-12-14 14:30:42')
+        self.assertEqual(client.read_args['address'], 53006)
+        self.assertEqual(client.read_args['count'], 3)
+        self.assertEqual(client.read_args['device_id'], dashboard.CONFIG.device_id)
+        self.assertEqual(payload['raw_registers']['clock_sf'], (42 << 10) | 17)
+
     def test_discrete_history_payload_truncates_to_latest_events(self):
         collector = type("Collector", (), {"compressor_id": 7})()
         events = [

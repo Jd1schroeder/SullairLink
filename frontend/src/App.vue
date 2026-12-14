@@ -840,7 +840,7 @@ onBeforeUnmount(() => {
         <small>Controller clock (timezone unknown)</small>
         <strong>{{ controllerClockParts.time }}</strong>
         <span>{{ controllerClockParts.date }}</span>
-        <small class="side-clock-note">Estimate: hour/year unverified</small>
+        <small class="side-clock-note">Controller time; timezone not reported</small>
         <small class="side-clock-age">{{ controllerClockFreshness }}</small>
       </div>
       <div class="side-sample">

@@ -223,6 +223,28 @@ class RegisterDefinition:
                 "day": day,
             }
 
+        # Decode the documented CLOCK_HM bit fields: five hour bits and six minute bits.
+        if self.decoder == "packed_hm":
+            hour = (value >> 6) & 0x1F
+            minute = value & 0x3F
+            return {
+                "raw": value,
+                "label": f"{hour:02d}:{minute:02d}",
+                "hour": hour,
+                "minute": minute,
+            }
+
+        # Keep the fractional subsecond bits raw; the manual does not specify their time base.
+        if self.decoder == "packed_sf":
+            second = (value >> 10) & 0x3F
+            fraction = value & 0x03FF
+            return {
+                "raw": value,
+                "label": f"{second:02d}",
+                "second": second,
+                "fraction_raw": fraction,
+            }
+
         if self.decoder == "ascii_text":
             chars: list[int] = []
             for word in raw_registers:

@@ -139,6 +139,12 @@ The Sullair specification lists the clock tags at documented addresses 52516-525
 | `while_count` / `WHILE_COUNT`      |    53012 | 53011 |     1 |  4 | Main-loop trip count                             | main_loop_count - counts - x1 | `raw` - `poc_extended`        |       |
 | `user_interface_flags` / `UIFLAGS` |    53151 | 53150 |     1 |  4 | User-level setup flag bits                       | user_interface_flags - - - x1 | `bitfield` - `poc_extended`   |       |
 
+The sidebar clock reads the documented input-register block `CLOCK_YMD`,
+`CLOCK_HM`, and `CLOCK_SF` (registers 53007-53009, FC 4). Their bit layouts
+are decoded from the STS specification. The separate holding-register clock
+fields at 52516-52522 remain field-checked/inferred catalog entries and are
+not used by the sidebar clock.
+
 ### `digital_io`
 
 | Key / tag             | Register |  Wire | Width | FC | Meaning               | Metric - unit - scale        | Decoder - status            | Notes |
